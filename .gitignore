@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+*.xcresult
+EOF-benchmark-input.txt
