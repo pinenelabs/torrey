@@ -94,6 +94,27 @@ import Torrey
 
     // MARK: - Model: moves and multi-row changes keep the rows between
 
+    /// A position map alone cannot detect swapped rows of equal display length.
+    func testKeptRowsShowTheirOwnTextBeforeInstall() throws {
+        let rendering = SpliceModel.makeRendering()
+        let source = (10...99).map { "- **Item \($0)**" }.joined(separator: "\n")
+        let document = MarkdownListDocument(source)
+        let move = try XCTUnwrap(document.movingRows(at: IndexSet([12, 43, 71]), to: 0))
+        var model = ProvisionalModel(source, rendering: rendering, window: 0..<0, raw: nil)
+        model.install()
+        for target in [move.text, source, move.text] {
+            XCTAssertEqual(model.change(to: target), "provisional")
+            let (full, display) = SpliceModel.full(target, raw: nil, rendering: rendering)
+            let kept = model.presentation.fullRenderRows
+            XCTAssertGreaterThan(kept.count, 80)
+            for index in kept {
+                let actual = model.display.attributedSubstring(from: model.presentation.rows[index].range)
+                let expected = display.attributedSubstring(from: full.rows[index].range)
+                XCTAssertEqual(actual.string, expected.string, "row \(index)")
+            }
+        }
+    }
+
     /// Rows far apart: a row moved to the top or bottom, five rows moved
     /// together, and type, checkbox, reset and wrap changes to rows spread
     /// over the document, each done, undone and redone from a full render.

@@ -130,6 +130,12 @@ import XCTest
             controller.setMode(.text)
             XCTAssertEqual(view.isGrammarCheckingEnabled, grammar)
         }
+        // A host may enable checking while Lists is showing.
+        view.isGrammarCheckingEnabled = false
+        controller.setMode(.lists)
+        view.isGrammarCheckingEnabled = true
+        controller.setMode(.text)
+        XCTAssertTrue(view.isGrammarCheckingEnabled)
     }
 
     /// `String.replacingListsRange` gives the code units

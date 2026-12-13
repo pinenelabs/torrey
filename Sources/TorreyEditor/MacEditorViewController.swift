@@ -1627,7 +1627,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
 
     // MARK: - Mode Management
 
-    private var grammarCheckingBeforeLists: Bool?
+    private var restoreGrammarChecking = false
 
     public func setMode(_ newMode: EditorMode) {
         guard mode != newMode else { return }
@@ -1721,11 +1721,11 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         // Grammar checking can draw proofreading animations even on the
         // hidden display. The inline field keeps its own spelling checks.
         if newMode == .lists {
-            grammarCheckingBeforeLists = textView.isGrammarCheckingEnabled
+            restoreGrammarChecking = textView.isGrammarCheckingEnabled
             textView.isGrammarCheckingEnabled = false
-        } else if let enabled = grammarCheckingBeforeLists {
-            textView.isGrammarCheckingEnabled = enabled
-            grammarCheckingBeforeLists = nil
+        } else if restoreGrammarChecking {
+            textView.isGrammarCheckingEnabled = true
+            restoreGrammarChecking = false
         }
         mode = newMode
         textView.listsEditing = false
