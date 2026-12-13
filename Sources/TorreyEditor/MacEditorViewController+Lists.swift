@@ -166,7 +166,7 @@ extension MacEditorViewController {
     public func setListCheckbox(_ index: Int, checked: Bool) {
         if mode == .lists, isEditable, !textView.hasMarkedText(), textView.actionRows(for: index).count > 1 {
             if let change = listDocument(for: text).changingRows(textView.actionRows(for: index), transform: {
-                $0.settingCheckbox(in: $1, checked: checked)
+                $0.checkboxEdit(in: $1, checked: checked)
             }) { changeListRows(change, name: checked ? "Complete Rows" : "To Do") }
             return
         }
@@ -178,7 +178,7 @@ extension MacEditorViewController {
     public func resetListRow(_ index: Int) {
         if mode == .lists, isEditable, !textView.hasMarkedText(), textView.actionRows(for: index).count > 1 {
             if let change = listDocument(for: text).changingRows(textView.actionRows(for: index), transform: {
-                $0.resettingRow(at: $1, recognizesWikiLinks: recognizesWikiLinks, recognizesObsidianEmbeds: recognizesObsidianEmbeds)
+                $0.resetEdit(at: $1, recognizesWikiLinks: recognizesWikiLinks, recognizesObsidianEmbeds: recognizesObsidianEmbeds)
             }) { changeListRows(change, name: "Reset Rows") }
             return
         }
@@ -263,7 +263,7 @@ extension MacEditorViewController {
             let range = sourceRange(fromRendered: NSRange(location: change.start, length: change.removed))
             let previous = text
             guard NSMaxRange(range) <= (previous as NSString).length else { return }
-            let updated = (previous as NSString).replacingCharacters(in: range, with: change.inserted)
+            let updated = previous.replacingListsRange(range, with: change.inserted)
             applyListsSource(updated, selection: range.location + change.inserted.utf16.count,
                              edit: (range, change.inserted), compositionRowLength: composition.rowLength)
             registerListsUndo(previous, replacing: updated, edit: (range, change.inserted), selection: range.location, name: "Edit Row")
@@ -275,7 +275,7 @@ extension MacEditorViewController {
         let range = sourceRange(fromRendered: change.range)
         let previous = text
         guard NSMaxRange(range) <= (previous as NSString).length else { return }
-        let updated = (previous as NSString).replacingCharacters(in: range, with: inserted)
+        let updated = previous.replacingListsRange(range, with: inserted)
         applyListsSource(updated, selection: range.location + inserted.utf16.count)
         registerListsUndo(previous, replacing: updated, edit: (range, inserted), selection: range.location, name: "Edit Row")
     }
@@ -666,7 +666,7 @@ extension MacEditorViewController {
         if let change = edit ?? Self.listsDifference(from: previous as NSString, to: source as NSString) {
             let window = listsRenderWindow(around: presentation.document.row(atSourceLocation: change.range.location) ?? 0)
             guard let spliced = presentation.spliceProvisionally(change.range, replacement: change.replacement, newSource: source,
-                                                                 window: window, using: rendering) else {
+                                                                 window: window, display: textView.textStorage, using: rendering) else {
                 activeEditingBlockRange = currentEditingBlock(in: source, at: selection)
                 renderListsProvisionally(source: source, selection: selection, renderingAfter: listsRenderDebounce)
                 return true
@@ -821,8 +821,7 @@ extension MacEditorViewController {
         let start = ContinuousClock.now
         let selection = sourceRange(fromRendered: textView.selectedRange())
         let selectedRows = textView.selectedListRows, primary = textView.selectedListRow
-        let atRowStart = textView.listRows.indices.contains(primary)
-            && textView.selectedRange() == NSRange(location: textView.listRows[primary].range.location, length: 0)
+        let caretRow = listsCaretRowStart()
         reportingCaretOnce {
             isBatchEditing = true
             preservingListsScrollAnchor {
@@ -833,21 +832,36 @@ extension MacEditorViewController {
                                              renderingAfter: listsRenderDebounce)
                 }
                 textView.setListSelection(selectedRows, primary: primary)
-                restoreListsSelection(selection, atRowStart: atRowStart)
+                restoreListsSelection(selection, atStartOfRow: caretRow)
             }
             isBatchEditing = false
+        }
+        // The caret report selects the caret's row alone; a selection of rows
+        // the caret is not in (after undoing a multi-row change) stays as it was.
+        if textView.selectedListRows != selectedRows || textView.selectedListRow != primary {
+            textView.setListSelection(selectedRows, primary: primary)
         }
         listsInstallCount += 1
         lastListsInstallDuration = ContinuousClock.now - start
     }
 
-    /// Selects `selection` (source coordinates) in the hidden view, or with
-    /// `atRowStart` the selected row's start, where Lists puts the caret of a
-    /// row it selects without editing.
-    private func restoreListsSelection(_ selection: NSRange, atRowStart: Bool) {
+    /// The row whose start the hidden view's caret is at, where Lists puts
+    /// the caret of a row it selects without editing (after undoing a
+    /// multi-row change, not always the primary selected row).
+    private func listsCaretRowStart() -> Int? {
+        let caret = textView.selectedRange()
+        let rows = textView.listRows
+        guard caret.length == 0, let row = rows.lastIndex(atOrBefore: caret.location, location: { $0.range.location }),
+              rows[row].range.location == caret.location else { return nil }
+        return row
+    }
+
+    /// Selects `selection` (source coordinates) in the hidden view, or the
+    /// start of row `row` (from `listsCaretRowStart`) when not editing.
+    private func restoreListsSelection(_ selection: NSRange, atStartOfRow row: Int?) {
         let length = (textView.string as NSString).length
-        if atRowStart, !textView.listsEditing, textView.listRows.indices.contains(textView.selectedListRow) {
-            textView.setSelectedRange(NSRange(location: min(textView.listRows[textView.selectedListRow].range.location, length), length: 0))
+        if let row, !textView.listsEditing, textView.listRows.indices.contains(row) {
+            textView.setSelectedRange(NSRange(location: min(textView.listRows[row].range.location, length), length: 0))
         } else {
             let start = min(max(0, renderedPosition(fromSource: selection.location)), length)
             let end = min(max(start, renderedPosition(fromSource: NSMaxRange(selection))), length)
@@ -895,9 +909,7 @@ extension MacEditorViewController {
         guard pending.intersects(integersIn: window) else { return }
         // Read through the current state, before taking it.
         let selection = sourceRange(fromRendered: textView.selectedRange())
-        let primary = textView.selectedListRow
-        let atRowStart = textView.listRows.indices.contains(primary)
-            && textView.selectedRange() == NSRange(location: textView.listRows[primary].range.location, length: 0)
+        let caretRow = listsCaretRowStart()
         guard var presentation = listsPresentation.take() else { return }
         cachedListDocument = nil
         let edits = presentation.renderPendingRows(in: window, using: rendering)
@@ -910,7 +922,7 @@ extension MacEditorViewController {
         isBatchEditing = true
         preservingListsScrollAnchor {
             commitListsSplice(presentation, edits: edits)
-            restoreListsSelection(selection, atRowStart: atRowStart)
+            restoreListsSelection(selection, atStartOfRow: caretRow)
         }
         isBatchEditing = false
         caretReportDeferrals -= 1

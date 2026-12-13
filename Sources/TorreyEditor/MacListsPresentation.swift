@@ -882,19 +882,35 @@ extension MacListsPresentation {
     /// showing them rendered alone where they can be and lie in `window` (row
     /// indices after the change), otherwise plain. Facts the change touches
     /// are dropped. A raw row the change reaches is no longer raw.
+    ///
+    /// Rows the change only moved (their text unchanged: rows between the two
+    /// ends of a move, or between rows a multi-row change rewrote) keep what
+    /// they show, read from `display` (the current display text), their
+    /// stripping edits and facts, so a change costs the rows it rewrote and
+    /// arithmetic for the rest; the storage edits leave the rows that keep
+    /// their order in place.
     /// - Returns: The storage edits to apply in order, or nil (leaving this
     ///   state as it was unless it is no longer authoritative) when only a
     ///   rebuild can show the change.
     mutating func spliceProvisionally(_ range: NSRange, replacement: String, newSource: String, window: Range<Int>,
-                                      using rendering: Rendering) -> [StorageEdit]? {
+                                      display: NSAttributedString? = nil, using rendering: Rendering) -> [StorageEdit]? {
         guard isAuthoritative else { return nil }
         let old = source as NSString, new = newSource as NSString
         let length = (replacement as NSString).length
         let delta = length - range.length
         guard range.location >= 0, NSMaxRange(range) <= old.length, new.length == old.length + delta else { return nil }
-        let changed = document.reparsedRows(replacing: range, length: length, in: new)
-            ?? Self.changedRows(from: document, to: MarkdownListDocument(newSource), replacing: range, length: length)
-        return replaceRows(changed.old, with: changed.new, newSource: newSource, delta: delta, window: window, raw: nil,
+        var changed: (old: Range<Int>, new: [Row], reused: [Int?])
+        if let display, display.length == displayLength,
+           let reparsed = document.reparsedRowsReusing(replacing: range, length: length, in: new) {
+            changed = reparsed
+        } else if let reparsed = document.reparsedRows(replacing: range, length: length, in: new) {
+            changed = (reparsed.old, reparsed.new, [])
+        } else {
+            let rows = Self.changedRows(from: document, to: MarkdownListDocument(newSource), replacing: range, length: length)
+            changed = (rows.old, rows.new, [])
+        }
+        return replaceRows(changed.old, with: changed.new, reusing: changed.reused, display: display, newSource: newSource,
+                           delta: delta, window: window, raw: nil,
                            hazards: Self.ranges(hazards, replacing: range, length: length, stretching: true),
                            literals: Self.ranges(inlineLiterals, replacing: range, length: length, stretching: false),
                            edit: (range, length), using: rendering)
@@ -920,20 +936,47 @@ extension MacListsPresentation {
         return edits
     }
 
+    /// What a row the change only moved keeps: its stripping edits (indices
+    /// into the region's), its content's span relative to where the row
+    /// starts in the stripped text, and its stripped length.
+    private struct KeptRow {
+        let old: Int
+        let edits: Range<Int>
+        let span: Range<Int>
+        let length: Int
+    }
+
+    /// One new row's display text: rendered or plain now, or an old row's slice.
+    private enum RowText {
+        case new(NSAttributedString)
+        case kept(NSRange)
+
+        var length: Int {
+            switch self {
+            case .new(let text): text.length
+            case .kept(let range): range.length
+            }
+        }
+    }
+
     /// Replaces rows `oldRows` with `newRows` of `newSource`, which differs
     /// from the source only between the start of the first and the start of
     /// the row after the last (by `delta` code units, through `edit`).
-    /// Neighbours whose stage-0 edits cross into the change join it. Rows in
-    /// `window`, the row `raw` (shown raw) and joined neighbours are rendered
-    /// alone where they can be; the rest are plain, and those outside the
-    /// window pending.
-    private mutating func replaceRows(_ oldRows: Range<Int>, with newRows: [Row], newSource: String, delta: Int,
-                                      window: Range<Int>, raw: Int?, hazards newHazards: [NSRange], literals newLiterals: [NSRange],
+    /// `reused[i]`, when given, is the row of `oldRows` that `newRows[i]` is,
+    /// moved: it keeps its slice of `display` and its state where its edits
+    /// and display allow. Neighbours whose stage-0 edits cross into the change
+    /// join it. Other rows in `window`, the row `raw` (shown raw) and joined
+    /// neighbours are rendered alone where they can be; the rest are plain,
+    /// and those outside the window pending.
+    private mutating func replaceRows(_ oldRows: Range<Int>, with newRows: [Row], reusing reused: [Int?] = [],
+                                      display: NSAttributedString? = nil, newSource: String, delta: Int,
+                                      window: Range<Int>, raw: Int?, hazards baseHazards: [NSRange], literals baseLiterals: [NSRange],
                                       edit: (range: NSRange, length: Int)?, using rendering: Rendering) -> [StorageEdit]? {
         let count = document.rows.count
         let oldLength = (source as NSString).length
         var a = oldRows.lowerBound, b = oldRows.upperBound
         var replacements = newRows
+        var reusedRows = reused.count == newRows.count && display != nil ? reused : Array(repeating: nil, count: newRows.count)
         guard count > 0, a <= b, b <= count, count - (b - a) + replacements.count > 0,
               map.stageCount == 2, map.editCount(inStage: 1) == count + 1 else { return nil }
         // Widen to whole stage-0 edits: one stripped across a row boundary
@@ -950,6 +993,7 @@ extension MacListsPresentation {
                 guard a > 0 else { return nil }
                 a -= 1
                 replacements.insert(document.rows[a], at: 0)
+                reusedRows.insert(nil, at: 0)
                 joined.insert(a)
                 continue
             }
@@ -958,6 +1002,7 @@ extension MacListsPresentation {
                 guard b < count else { return nil }
                 joined.insert(a + replacements.count)
                 replacements.append(document.rows[b].shifted(by: delta))
+                reusedRows.append(nil)
                 b += 1
                 continue
             }
@@ -967,31 +1012,70 @@ extension MacListsPresentation {
         let new = newSource as NSString
         let oldEdits = map.edits(inStage: 0, indices: indices)
         let rowStart = map.renderedPosition(fromSource: regionStart, inStage: 0)
+        let k = replacements.count
+        let gaps = map.edits(inStage: 1, indices: a..<(b + 1))
 
-        // Each new row's render (or plain text) and its stage-0 content span;
-        // the text between rows maps to itself.
+        // Rows the change only moved keep what they show.
+        let kept = keptRows(reusedRows, in: oldRows, region: a..<b, edits: oldEdits, gaps: gaps,
+                            renderedStart: rowStart, sourceStart: regionStart, raw: raw)
+        // Visit replacements in source order so the kept ranges stay sorted.
+        var keptRanges: [NSRange] = [], keptHazards: [NSRange] = [], keptLiterals: [NSRange] = []
+        for (offset, row) in kept.enumerated() {
+            guard let row else { continue }
+            let old = document.rows[row.old].range, shift = replacements[offset].range.location - old.location
+            keptRanges.append(replacements[offset].range)
+            for hazard in Self.ranges(in: hazards, overlapping: old) {
+                let piece = NSIntersectionRange(hazard, old)
+                if piece.length > 0 { keptHazards.append(NSRange(location: piece.location + shift, length: piece.length)) }
+            }
+            for literal in Self.ranges(in: inlineLiterals, overlapping: old)
+            where literal.location >= old.location && NSMaxRange(literal) <= NSMaxRange(old) {
+                keptLiterals.append(NSRange(location: literal.location + shift, length: literal.length))
+            }
+        }
+        let newHazards = keptRanges.isEmpty ? baseHazards
+            : Self.merged(Self.subtracting(keptRanges, from: baseHazards) + keptHazards)
+        let newLiterals = keptRanges.isEmpty ? baseLiterals
+            : (Self.removing(overlapping: keptRanges, from: baseLiterals) + keptLiterals)
+                .sorted { $0.location < $1.location }
+
+        // Each new row's render, plain text or kept slice, and its stage-0
+        // content span; the text between rows maps to itself.
         var newEdits: [PositionMap.EditSpan] = []
         var spans: [Range<Int>] = []
-        var texts: [NSAttributedString] = []
-        var plain = IndexSet(), pending = IndexSet()
+        var texts: [RowText] = []
+        spans.reserveCapacity(k)
+        texts.reserveCapacity(k)
+        var plain = IndexSet(), pending = IndexSet(), fullRender = IndexSet()
         var sourceCursor = regionStart, renderedCursor = rowStart
         for (offset, row) in replacements.enumerated() {
             let index = a + offset
             renderedCursor += row.range.location - sourceCursor
-            let tries = window.contains(index) || raw == index || joined.contains(index)
-            if tries, rowAllowsSplice(row, in: new, hazards: newHazards),
-               let render = renderRow(row, in: new, raw: raw == index, literals: newLiterals, using: rendering) {
-                newEdits += render.edits
-                spans.append((renderedCursor + render.span.lowerBound)..<(renderedCursor + render.span.upperBound))
-                texts.append(render.text)
-                renderedCursor += row.range.length + render.edits.reduce(0) { $0 + $1.renderedLength - $1.sourceLength }
+            if let keep = kept[offset] {
+                let shift = row.range.location - document.rows[keep.old].range.location
+                for edit in oldEdits[keep.edits] { newEdits.append((edit.sourceOffset + shift, edit.sourceLength, edit.renderedLength)) }
+                spans.append((renderedCursor + keep.span.lowerBound)..<(renderedCursor + keep.span.upperBound))
+                texts.append(.kept(rows[keep.old].range))
+                if plainRows.contains(keep.old) { plain.insert(index) }
+                if pendingRows.contains(keep.old) { pending.insert(index) }
+                if fullRenderRows.contains(keep.old) { fullRender.insert(index) }
+                renderedCursor += keep.length
             } else {
-                let content = renderedCursor + row.contentRange.location - row.range.location
-                spans.append(content..<(content + row.contentRange.length))
-                texts.append(Self.plainRow(row, in: new, style: rendering.style))
-                plain.insert(index)
-                if !tries { pending.insert(index) }
-                renderedCursor += row.range.length
+                let tries = window.contains(index) || raw == index || joined.contains(index)
+                if tries, rowAllowsSplice(row, in: new, hazards: newHazards),
+                   let render = renderRow(row, in: new, raw: raw == index, literals: newLiterals, using: rendering) {
+                    newEdits += render.edits
+                    spans.append((renderedCursor + render.span.lowerBound)..<(renderedCursor + render.span.upperBound))
+                    texts.append(.new(render.text))
+                    renderedCursor += row.range.length + render.edits.reduce(0) { $0 + $1.renderedLength - $1.sourceLength }
+                } else {
+                    let content = renderedCursor + row.contentRange.location - row.range.location
+                    spans.append(content..<(content + row.contentRange.length))
+                    texts.append(.new(Self.plainRow(row, in: new, style: rendering.style)))
+                    plain.insert(index)
+                    if !tries { pending.insert(index) }
+                    renderedCursor += row.range.length
+                }
             }
             sourceCursor = NSMaxRange(row.range)
         }
@@ -999,12 +1083,11 @@ extension MacListsPresentation {
         let renderedDelta = delta + stripped(newEdits) - stripped(oldEdits)
 
         // Stage 1: the gaps around the new rows, as `compact` builds them.
-        let k = replacements.count
-        let gaps = map.edits(inStage: 1, indices: a..<(b + 1))
         let previousEnd = gaps[0].sourceOffset
         let next = gaps[gaps.count - 1].sourceOffset + gaps[gaps.count - 1].sourceLength + renderedDelta
         var end = previousEnd
         var newGaps: [PositionMap.EditSpan] = []
+        newGaps.reserveCapacity(k + 1)
         for (offset, span) in spans.enumerated() {
             // Spans never clamp, and gaps between rows hold text.
             guard span.lowerBound >= end, a + offset == 0 || span.lowerBound > end else { return nil }
@@ -1015,25 +1098,32 @@ extension MacListsPresentation {
         newGaps.append(b == count ? MacListsRenderer.finalEdit(from: end, length: next)
                                   : MacListsRenderer.gapEdit(from: end, to: next, beforeRow: a + k))
 
-        // The display: the new rows between the rows kept around them.
+        // The display: the new rows between the rows kept around them, rows
+        // keeping their order left where they are.
         let displayStart = a > 0 ? NSMaxRange(rows[a - 1].range) : 0
         let displayEnd = b < count ? rows[b].range.location : displayLength
-        let separator = rendering.style.separator
-        let replacement = NSMutableAttributedString()
-        if a > 0 && (k > 0 || b < count) { replacement.append(separator) }
-        for (offset, text) in texts.enumerated() {
-            if offset > 0 { replacement.append(separator) }
-            replacement.append(text)
-        }
-        if b < count && k > 0 { replacement.append(separator) }
         var location = displayStart + (a > 0 ? 1 : 0)
         var listRows: [MacListsTextView.ListRow] = []
         listRows.reserveCapacity(k)
-        for (row, text) in zip(replacements, texts) {
-            listRows.append(Self.listRow(row, source: new, range: NSRange(location: location, length: text.length)))
+        for (offset, (row, text)) in zip(replacements, texts).enumerated() {
+            let range = NSRange(location: location, length: text.length)
+            if let keep = kept[offset] {
+                let old = rows[keep.old]
+                listRows.append(.init(range: range, label: old.label, isChecked: old.isChecked, marker: old.marker, headingLevel: old.headingLevel))
+            } else {
+                listRows.append(Self.listRow(row, source: new, range: range))
+            }
             location += text.length + 1
         }
-        let displayDelta = replacement.length - (displayEnd - displayStart)
+        let newLength = k == 0 ? (a > 0 && b < count ? 1 : 0)
+            : texts.reduce(0) { $0 + $1.length } + (k - 1) + (a > 0 ? 1 : 0) + (b < count ? 1 : 0)
+        let displayDelta = newLength - (displayEnd - displayStart)
+        guard let storageEdits = Self.storageEdits(texts: texts, kept: kept.map { $0?.old }, display: display, oldRows: rows,
+                                                   displayStart: displayStart, displayEnd: displayEnd,
+                                                   separatorBefore: a > 0, separatorAfter: b < count, style: rendering.style)
+        else { return nil }
+        assert(storageEdits.reduce(0) { $0 + $1.replacement.length - $1.range.length } == displayDelta,
+               "Lists storage edits change the display by what the rows do")
 
         map.splice(stage: 0, replacingEditsAt: indices, with: newEdits, shiftingLaterBy: delta)
         map.splice(stage: 1, replacingEditsAt: a..<(b + 1), with: newGaps, shiftingLaterBy: renderedDelta)
@@ -1063,7 +1153,7 @@ extension MacListsPresentation {
         }
         plainRows = respliced(plainRows, adding: plain)
         pendingRows = respliced(pendingRows, adding: pending)
-        fullRenderRows = respliced(fullRenderRows, adding: [])
+        fullRenderRows = respliced(fullRenderRows, adding: fullRender)
         if let old = rawRow { rawRow = old >= b ? old + shift : (old < a ? old : nil) }
         if let raw, raw >= a, raw < a + k { rawRow = raw }
         hazards = newHazards
@@ -1071,13 +1161,189 @@ extension MacListsPresentation {
         if let edit { updateLineStarts(replacing: edit.range, length: edit.length) }
         isProvisional = true
 
-        // Self-check, O(rows changed): each new row's composed range is where its text goes.
-        for offset in 0..<k where Self.listRow(document.rows[a + offset], source: new, map: map).range != rows[a + offset].range {
-            assertionFailure("Lists provisional splice disagrees with its map at row \(a + offset)")
-            isAuthoritative = false
-            return nil
+        // Self-check: each new row's composed range is where its text goes:
+        // every row rendered or plain now, and the region's ends (kept rows
+        // follow the same arithmetic and are checked by the consistency tests).
+        for offset in 0..<k {
+            guard kept[offset] == nil || offset == 0 || offset == k - 1 else { continue }
+            let row = document.rows[a + offset]
+            let start = map.renderedPosition(fromSource: row.contentRange.location)
+            let end = map.renderedPosition(fromSource: NSMaxRange(row.contentRange))
+            guard NSRange(location: start, length: max(0, end - start)) == rows[a + offset].range else {
+                assertionFailure("Lists provisional splice disagrees with its map at row \(a + offset)")
+                isAuthoritative = false
+                return nil
+            }
         }
-        return [StorageEdit(range: NSRange(location: displayStart, length: displayEnd - displayStart), replacement: replacement)]
+        return storageEdits
+    }
+
+    /// For each new row a reparse found to be an old row of `region`, moved,
+    /// what it keeps, or nil to render it again: never the raw row (old or
+    /// new), and only a row whose stage-0 edits lie inside it and whose
+    /// display is exactly its content's stripped span.
+    private func keptRows(_ reused: [Int?], in oldRows: Range<Int>, region: Range<Int>, edits: [PositionMap.EditSpan],
+                          gaps: [PositionMap.EditSpan], renderedStart: Int, sourceStart: Int, raw: Int?) -> [KeptRow?] {
+        var kept = [KeptRow?](repeating: nil, count: reused.count)
+        var wanted = [Int](repeating: -1, count: region.count)
+        for (offset, old) in reused.enumerated() {
+            guard let old, oldRows.contains(old), old != rawRow, raw != region.lowerBound + offset else { continue }
+            wanted[old - region.lowerBound] = offset
+        }
+        guard wanted.contains(where: { $0 >= 0 }) else { return kept }
+        // One pass over the region's edits finds each row's.
+        var cursor = 0
+        var delta = renderedStart - sourceStart
+        for index in region {
+            let row = document.rows[index]
+            var clean = true
+            while cursor < edits.count, edits[cursor].sourceOffset < row.range.location {
+                let edit = edits[cursor]
+                if edit.sourceOffset + edit.sourceLength > row.range.location { clean = false }
+                delta += edit.renderedLength - edit.sourceLength
+                cursor += 1
+            }
+            let start = row.range.location + delta
+            let first = cursor, rowEnd = NSMaxRange(row.range)
+            var previousEnd = row.range.location
+            while cursor < edits.count, edits[cursor].sourceOffset <= rowEnd {
+                let edit = edits[cursor]
+                if edit.sourceOffset < previousEnd || edit.sourceOffset + edit.sourceLength > rowEnd { clean = false }
+                previousEnd = max(previousEnd, edit.sourceOffset + edit.sourceLength)
+                delta += edit.renderedLength - edit.sourceLength
+                cursor += 1
+            }
+            let offset = wanted[index - region.lowerBound]
+            guard offset >= 0, clean else { continue }
+            let own = edits[first..<cursor]
+            let spanStart = gaps[index - region.lowerBound].sourceOffset + gaps[index - region.lowerBound].sourceLength
+            let spanEnd = gaps[index - region.lowerBound + 1].sourceOffset
+            guard spanEnd >= spanStart, rows[index].range.length == spanEnd - spanStart,
+                  Self.renderedPosition(row.contentRange.location, in: own, rowStart: row.range.location, renderedStart: start) == spanStart,
+                  Self.renderedPosition(NSMaxRange(row.contentRange), in: own, rowStart: row.range.location, renderedStart: start) == spanEnd
+            else { continue }
+            let length = row.range.length + own.reduce(0) { $0 + $1.renderedLength - $1.sourceLength }
+            guard spanStart >= start, spanEnd <= start + length else { continue }
+            kept[offset] = KeptRow(old: index, edits: first..<cursor, span: (spanStart - start)..<(spanEnd - start), length: length)
+        }
+        return kept
+    }
+
+    /// `PositionMap.renderedPosition(fromSource:)` of `position` in a row whose
+    /// stage-0 edits are `edits` (sorted, disjoint, inside the row) and which
+    /// starts at `rowStart`, at `renderedStart` in the stripped text.
+    private static func renderedPosition(_ position: Int, in edits: ArraySlice<PositionMap.EditSpan>, rowStart: Int, renderedStart: Int) -> Int {
+        var delta = renderedStart - rowStart
+        for edit in edits {
+            if edit.sourceOffset > position { break }
+            // Inside an edit's source (or at the start of one removing text): its rendered start.
+            if edit.sourceOffset + edit.sourceLength > position { return edit.sourceOffset + delta }
+            delta += edit.renderedLength - edit.sourceLength
+        }
+        return position + delta
+    }
+
+    /// The storage edits turning the display's `displayStart..<displayEnd`
+    /// (rows of `oldRows`, between separators) into `texts` joined
+    /// by separators, with one before them (`separatorBefore`) and after them
+    /// (`separatorAfter`) when rows lie there. Kept rows whose old order
+    /// ascends (the longest such run) stay where they are; every other piece
+    /// is replaced, in order, front to back.
+    private static func storageEdits(texts: [RowText], kept: [Int?], display: NSAttributedString?, oldRows: [MacListsTextView.ListRow],
+                                     displayStart: Int, displayEnd: Int, separatorBefore: Bool, separatorAfter: Bool,
+                                     style: MacListsRenderer.RowStyle) -> [StorageEdit]? {
+        let k = texts.count
+        let anchors = longestAscendingRun(kept)
+        if display == nil, kept.contains(where: { $0 != nil }) { return nil }
+        func text(_ piece: RowText) -> NSAttributedString {
+            switch piece {
+            case .new(let text): text
+            case .kept(let range): display!.attributedSubstring(from: range)
+            }
+        }
+        var edits: [StorageEdit] = []
+        var applied = 0
+        /// Replaces the display between two boundaries (a row on the left
+        /// and right, or the region's ends, with or without a row beyond them)
+        /// with new rows `rows` and the separators between them all.
+        func replace(from oldStart: Int, to oldEnd: Int, rows: Range<Int>, rowBefore: Bool, rowAfter: Bool) {
+            // Only the separator between two rows (or nothing), as before: nothing to change.
+            if rows.isEmpty, oldEnd - oldStart == (rowBefore && rowAfter ? 1 : 0) { return }
+            let replacement = NSMutableAttributedString()
+            if rows.isEmpty {
+                if rowBefore && rowAfter { replacement.append(style.separator) }
+            } else {
+                if rowBefore { replacement.append(style.separator) }
+                for (number, offset) in rows.enumerated() {
+                    if number > 0 { replacement.append(style.separator) }
+                    replacement.append(text(texts[offset]))
+                }
+                if rowAfter { replacement.append(style.separator) }
+            }
+            edits.append(StorageEdit(range: NSRange(location: oldStart + applied, length: oldEnd - oldStart), replacement: replacement))
+            applied += replacement.length - (oldEnd - oldStart)
+        }
+        var oldCursor = displayStart, newOffset = 0
+        for (number, anchor) in anchors.enumerated() {
+            let old = oldRows[kept[anchor]!].range
+            replace(from: oldCursor, to: old.location, rows: newOffset..<anchor, rowBefore: number > 0 || separatorBefore, rowAfter: true)
+            oldCursor = NSMaxRange(old)
+            newOffset = anchor + 1
+        }
+        replace(from: oldCursor, to: displayEnd, rows: newOffset..<k, rowBefore: !anchors.isEmpty || separatorBefore, rowAfter: separatorAfter)
+        return edits
+    }
+
+    /// The offsets of the longest run of non-nil `values` ascending strictly, in order.
+    private static func longestAscendingRun(_ values: [Int?]) -> [Int] {
+        // Patience sorting: tails[i] is the offset ending the best run of length i + 1.
+        var tails: [Int] = [], previous = [Int](repeating: -1, count: values.count)
+        for (offset, value) in values.enumerated() {
+            guard let value else { continue }
+            var low = 0, high = tails.count
+            while low < high {
+                let middle = (low + high) / 2
+                if values[tails[middle]]! < value { low = middle + 1 } else { high = middle }
+            }
+            if low > 0 { previous[offset] = tails[low - 1] }
+            if low == tails.count { tails.append(offset) } else { tails[low] = offset }
+        }
+        var run: [Int] = []
+        var offset = tails.last ?? -1
+        while offset >= 0 {
+            run.append(offset)
+            offset = previous[offset]
+        }
+        return run.reversed()
+    }
+
+    /// Sorted, disjoint `ranges` without the parts inside `removed` (sorted, disjoint).
+    private static func subtracting(_ removed: [NSRange], from ranges: [NSRange]) -> [NSRange] {
+        var result: [NSRange] = []
+        var index = 0
+        for range in ranges {
+            var start = range.location
+            let end = NSMaxRange(range)
+            while index > 0, NSMaxRange(removed[index - 1]) > start { index -= 1 }
+            while index < removed.count, NSMaxRange(removed[index]) <= start { index += 1 }
+            var cursor = index
+            while start < end, cursor < removed.count, removed[cursor].location < end {
+                let cut = removed[cursor]
+                if cut.location > start { result.append(NSRange(location: start, length: cut.location - start)) }
+                start = max(start, NSMaxRange(cut))
+                cursor += 1
+            }
+            if start < end { result.append(NSRange(location: start, length: end - start)) }
+        }
+        return result
+    }
+
+    /// `ranges` (sorted) without those overlapping any of `removed` (sorted, disjoint).
+    private static func removing(overlapping removed: [NSRange], from ranges: [NSRange]) -> [NSRange] {
+        ranges.filter { range in
+            let candidates = Self.ranges(in: removed, overlapping: range)
+            return !candidates.contains { NSIntersectionRange($0, range).length > 0 || (range.length == 0 && NSLocationInRange(range.location, $0)) }
+        }
     }
 
     /// A plain row: its content's text, line breaks and tabs as spaces, in the row font.
@@ -1191,10 +1457,20 @@ extension MacListsPresentation {
         let upper = lineStarts.lastIndex(atOrBefore: NSMaxRange(range) + 1) { $0 }.map { $0 + 1 } ?? 0
         var starts: [Int] = []
         let scanEnd = min(ns.length, range.location + length + 1)
-        var index = range.location
-        while index < scanEnd {
-            if ns.character(at: index) == 0x0A && (index == 0 || ns.character(at: index - 1) != 0x0D) { starts.append(index + 1) }
-            index += 1
+        // Read in chunks: a change spanning many rows (a move) scans megabytes.
+        var previous: unichar = range.location > 0 && range.location <= ns.length ? ns.character(at: range.location - 1) : 0
+        withUnsafeTemporaryAllocation(of: unichar.self, capacity: 4096) { buffer in
+            var offset = range.location
+            while offset < scanEnd {
+                let count = min(4096, scanEnd - offset)
+                ns.getCharacters(buffer.baseAddress!, range: NSRange(location: offset, length: count))
+                for index in 0..<count {
+                    let unit = buffer[index]
+                    if unit == 0x0A && previous != 0x0D { starts.append(offset + index + 1) }
+                    previous = unit
+                }
+                offset += count
+            }
         }
         lineStarts.replaceSubrange(lower..<upper, with: starts)
         guard delta != 0 else { return }

@@ -38,6 +38,165 @@ enum LegacyListsReference {
         return (output, selection, IndexSet(integersIn: target..<(target + indexes.count)))
     }
 
+    // MARK: MarkdownListDocument.changingRows (a full parse and source copy per row)
+
+    typealias Change = (text: String, selection: Int)
+    typealias Transform = (MarkdownListDocument, Int) -> Change?
+
+    static func changingRows(_ document: MarkdownListDocument, _ indexes: IndexSet, transform: Transform)
+        -> (text: String, selection: Int, selectedRows: IndexSet)? {
+        let rows = document.rows
+        guard !indexes.isEmpty, indexes.allSatisfy({ rows.indices.contains($0) }) else { return nil }
+        var output = document.source
+        var locations = Dictionary(uniqueKeysWithValues: indexes.map { ($0, rows[$0].range.location) })
+        for index in indexes.reversed() {
+            let document = MarkdownListDocument(output)
+            guard let location = locations[index], let current = document.row(atSourceLocation: location),
+                  let change = transform(document, current) else { continue }
+            let delta = change.text.utf16.count - output.utf16.count
+            for later in indexes where later > index { locations[later]! += delta }
+            locations[index] = change.selection
+            output = change.text
+        }
+        guard output != document.source else { return nil }
+        let parsed = MarkdownListDocument(output)
+        let selected = IndexSet(locations.values.compactMap { parsed.row(atSourceLocation: $0) })
+        return (output, locations[indexes.first!]!, selected)
+    }
+
+    static func settingListType(_ document: MarkdownListDocument, in index: Int, to type: MarkdownListDocument.ListType) -> Change? {
+        let rows = document.rows
+        guard rows.indices.contains(index), rows[index].listType != type else { return nil }
+        let row = rows[index]
+        let ns = document.source as NSString
+        let original = ns.substring(with: row.range)
+        let indentation = row.kind == .listItem ? String(original.prefix { $0 == " " || $0 == "\t" }) : ""
+        var body: String
+        if row.kind == .listItem {
+            var lines = ns.substring(with: row.contentRange).components(separatedBy: "\n")
+            let prefixLength = row.contentRange.location - row.range.location
+            for index in lines.indices.dropFirst() {
+                let count = lines[index].prefix { $0 == " " || $0 == "\t" }.prefix(prefixLength).count
+                lines[index].removeFirst(count)
+            }
+            body = lines.joined(separator: "\n")
+        } else {
+            body = row.kind == .rule ? original : blockContent(document, of: row)
+        }
+        if type == .paragraph {
+            return replacingRow(document, at: index, with: body, kind: .paragraph)
+        }
+        if let level = type.headingLevel {
+            return replacingRow(document, at: index, with: String(repeating: "#", count: level) + " " + body, kind: .heading)
+        }
+        let marker: String
+        switch type {
+        case .paragraph, .heading1, .heading2, .heading3, .heading4, .heading5, .heading6: return nil
+        case .bulleted: marker = "- "
+        case .numbered: marker = (row.marker.flatMap { $0 == "•" ? nil : $0 } ?? "1.") + " "
+        case .toDo, .completed:
+            let listMarker = row.marker.flatMap { $0 == "•" ? nil : $0 } ?? "-"
+            marker = listMarker + (type == .completed ? " [x] " : " [ ] ")
+        }
+        let prefix = indentation + marker
+        let continuation = indentation + String(repeating: " ", count: marker.utf16.count)
+        body = prefix + body.replacingOccurrences(of: "\n", with: "\n" + continuation)
+        return replacingRow(document, at: index, with: body, kind: .listItem)
+    }
+
+    static func settingCheckbox(_ document: MarkdownListDocument, in index: Int, checked: Bool) -> Change? {
+        let rows = document.rows
+        guard rows.indices.contains(index) else { return nil }
+        let row = rows[index]
+        let ns = document.source as NSString
+        let state = checked ? "x" : " "
+        if let checkbox = row.checkbox {
+            return (ns.replacingCharacters(in: checkbox, with: state), row.range.location)
+        }
+        if row.kind == .listItem {
+            return (ns.replacingCharacters(in: NSRange(location: row.contentRange.location, length: 0),
+                                            with: "[\(state)] "), row.range.location)
+        }
+        let body = blockContent(document, of: row)
+        let task = "- [\(state)] " + body.replacingOccurrences(of: "\n", with: "\n      ")
+        return replacingRow(document, at: index, with: task, kind: .listItem)
+    }
+
+    static func resettingRow(_ document: MarkdownListDocument, at index: Int) -> Change? {
+        let rows = document.rows
+        guard rows.indices.contains(index) else { return nil }
+        let row = rows[index]
+        var body = blockContent(document, of: row)
+        if row.kind != .code {
+            let tokens = HighlightTokenizer().tokens(in: body).compactMap { token -> Token? in
+                switch token.kind {
+                case .bold, .italic, .boldItalic, .strikethrough, .codeInline, .link, .autoLink:
+                    return token
+                case .image:
+                    return Token(range: token.range, kind: .link)
+                default: return nil
+                }
+            }
+            body = SyntaxStripper().strip(markdown: body, tokens: tokens).cleanedText
+        }
+        return replacingRow(document, at: index, with: body, kind: .paragraph)
+    }
+
+    /// The transform `MacEditorViewController.toggleMarkdownWrapper` passed.
+    static func wrapping(_ document: MarkdownListDocument, at index: Int, wrapper: String, remove: Bool) -> Change? {
+        func wrapped(_ body: String) -> Bool {
+            body.hasPrefix(wrapper) && body.hasSuffix(wrapper) && body.count >= wrapper.count * 2
+        }
+        let range = document.rows[index].contentRange
+        let body = (document.source as NSString).substring(with: range)
+        guard !body.isEmpty, remove || !wrapped(body) else { return nil }
+        let replacement = remove ? String(body.dropFirst(wrapper.count).dropLast(wrapper.count)) : wrapper + body + wrapper
+        return ((document.source as NSString).replacingCharacters(in: range, with: replacement), document.rows[index].range.location)
+    }
+
+    private static func blockContent(_ document: MarkdownListDocument, of row: Row) -> String {
+        var lines = (document.source as NSString).substring(with: row.contentRange).components(separatedBy: "\n")
+        switch row.kind {
+        case .heading: break
+        case .quote:
+            lines = lines.map { $0.replacingOccurrences(of: #"^[ \t]*(?:>[ \t]*)+"#, with: "", options: .regularExpression) }
+        case .code:
+            if let opening = lines.first, let fence = Self.fence(opening.trimmingCharacters(in: .whitespaces)) {
+                lines.removeFirst()
+                if let last = lines.last?.trimmingCharacters(in: .whitespaces),
+                   last.count >= fence.1, last.allSatisfy({ $0 == fence.0 }) { lines.removeLast() }
+            }
+        case .listItem:
+            lines = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+        case .table:
+            let separator = #"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$"#
+            if lines.contains(where: { $0.range(of: separator, options: .regularExpression) != nil }) {
+                lines = lines.filter { $0.range(of: separator, options: .regularExpression) == nil }
+                    .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "| \t"))
+                        .replacingOccurrences(of: "|", with: "\t") }
+            }
+        case .rule: return ""
+        case .paragraph: break
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func replacingRow(_ document: MarkdownListDocument, at index: Int, with body: String, kind: Row.Kind) -> Change {
+        let rows = document.rows
+        let ns = document.source as NSString
+        let row = rows[index]
+        func extraBreak(between range: NSRange, other: Row.Kind) -> String {
+            if kind == .listItem && other == .listItem { return "" }
+            let count = ns.substring(with: range).filter { $0 == "\n" }.count
+            return String(repeating: "\n", count: max(0, 2 - count))
+        }
+        let before = index > 0 ? extraBreak(between: NSRange(location: NSMaxRange(rows[index - 1].range),
+            length: row.range.location - NSMaxRange(rows[index - 1].range)), other: rows[index - 1].kind) : ""
+        let after = index + 1 < rows.count ? extraBreak(between: NSRange(location: NSMaxRange(row.range),
+            length: rows[index + 1].range.location - NSMaxRange(row.range)), other: rows[index + 1].kind) : ""
+        return (ns.replacingCharacters(in: row.range, with: before + body + after), row.range.location + before.utf16.count)
+    }
+
     // MARK: MarkdownListDocument.init (rows only)
 
     private struct Line {

@@ -922,7 +922,7 @@ extension MacEditorViewController {
             let rows = textView.selectedListRows
             let document = listDocument(for: text)
             let checked = !rows.allSatisfy { document.rows.indices.contains($0) && document.rows[$0].isChecked }
-            if let change = document.changingRows(rows, transform: { $0.settingCheckbox(in: $1, checked: checked) }) {
+            if let change = document.changingRows(rows, transform: { $0.checkboxEdit(in: $1, checked: checked) }) {
                 changeListRows(change, name: "Toggle Checkbox")
             }
             return

@@ -92,6 +92,138 @@ import Torrey
         XCTAssertGreaterThan(counts["install", default: 0], steps / 40, "\(counts)")
     }
 
+    // MARK: - Model: moves and multi-row changes keep the rows between
+
+    /// Rows far apart: a row moved to the top or bottom, five rows moved
+    /// together, and type, checkbox, reset and wrap changes to rows spread
+    /// over the document, each done, undone and redone from a full render.
+    /// Every state is consistent, and only the rows each change rewrote are
+    /// shown anew: the storage edits are small, and the rows between keep
+    /// what the full render showed, none of them made plain.
+    func testFarMovesAndMultiRowChangesKeepTheRowsBetween() throws {
+        let rendering = SpliceModel.makeRendering()
+        let source = LargeMarkdownFixture.document(scale: 0.02)
+        let document = MarkdownListDocument(source)
+        let count = document.rows.count
+        XCTAssertGreaterThan(count, 300)
+        let ns = source as NSString
+        let middle = try XCTUnwrap(document.rows.indices.dropFirst(count / 2).first { document.rows[$0].kind == .paragraph })
+        func spread(_ number: Int, where include: (MarkdownListDocument.Row) -> Bool = { _ in true }) -> IndexSet {
+            let candidates = document.rows.indices.filter { include(document.rows[$0]) }
+            return IndexSet(stride(from: 0, to: candidates.count, by: max(1, candidates.count / number)).prefix(number).map { candidates[$0] })
+        }
+        let five = spread(5)
+        let items = spread(12) { $0.kind == .listItem && $0.checkbox == nil && $0.contentRange.length > 0 }
+        XCTAssertEqual(items.count, 12)
+        let remove = items.allSatisfy { MarkdownListDocument.isWrapped(ns.substring(with: document.rows[$0].contentRange), in: "**") }
+        let cases: [(name: String, rows: Int, text: String?)] = [
+            ("middle row to the top", 1, document.movingRow(at: middle, to: 0)?.text),
+            ("row 3 to the bottom", 1, document.movingRow(at: 3, to: count)?.text),
+            ("five rows to the top", 5, document.movingRows(at: five, to: 0)?.text),
+            ("five rows to the bottom", 5, document.movingRows(at: five, to: count)?.text),
+            ("type", 12, document.settingListType(in: items, to: .toDo)?.text),
+            ("complete", 12, document.changingRows(items) { $0.checkboxEdit(in: $1, checked: true) }?.text),
+            ("reset", 12, document.changingRows(items) { $0.resetEdit(at: $1) }?.text),
+            ("wrap", 12, document.changingRows(items) { $0.wrapperEdit(in: $1, wrapper: "**", removing: remove) }?.text),
+        ]
+        for (name, rows, text) in cases {
+            let changed = try XCTUnwrap(text, name)
+            var model = ProvisionalModel(source, rendering: rendering, window: 0..<0, raw: nil)
+            model.install()
+            for (step, target) in [("do", changed), ("undo", source), ("redo", changed)] {
+                let context = "\(name) \(step)"
+                XCTAssertEqual(model.change(to: target), "provisional", context)
+                guard model.assertConsistent(self, context) else { return }
+                let presentation = model.presentation
+                // Each changed row is replaced once (its separators with it), nothing else.
+                let replaced = model.lastEdits.reduce(0) { $0 + $1.range.length + $1.replacement.length }
+                XCTAssertLessThanOrEqual(model.lastEdits.count, 2 * rows + 2, context)
+                XCTAssertLessThan(replaced, model.display.length / 10, context)
+                XCTAssertLessThanOrEqual(presentation.plainRows.count, rows, "\(context): rows between made plain")
+                XCTAssertGreaterThanOrEqual(presentation.fullRenderRows.count, presentation.rows.count - 3 * rows - 8, context)
+            }
+            model.install()
+            XCTAssertTrue(model.assertConsistent(self, "\(name) installed"))
+        }
+    }
+
+    /// Random moves of one or several rows, multi-row changes, their undo and
+    /// redo, keystrokes and raw-row moves, from provisional and installed
+    /// states: every state stays consistent, and installed ones equal a full render.
+    func testMovesAndMultiRowChangesStayConsistent() {
+        let steps = exhaustive ? 3000 : 300
+        var random = SeededRandom(seed: 0x30F3)
+        let rendering = SpliceModel.makeRendering()
+        var model = ProvisionalModel(LargeMarkdownFixture.document(scale: 0.004), rendering: rendering, window: 0..<10, raw: nil)
+        var undo: [String] = [], redo: [String] = []
+        var counts: [String: Int] = [:]
+        for step in 0..<steps {
+            if step % 60 == 59 {
+                let sources = ListsSpliceOracleTests.corpus.filter { !$0.isEmpty } + [LargeMarkdownFixture.document(scale: 0.003, seed: UInt64(step))]
+                let source = random.chance(40) ? ListsSpliceOracleTests.randomDocument(using: &random) : sources[random.int(0...(sources.count - 1))]
+                model = ProvisionalModel(source, rendering: rendering, window: 0..<random.int(0...30), raw: nil)
+                undo = []
+                redo = []
+            }
+            let document = model.presentation.document
+            let count = document.rows.count
+            let before = model.source
+            var description: String
+            switch random.int(0...99) {
+            case 0..<12 where count > 1:
+                let rows = random.chance(50) ? IndexSet(integer: random.int(0...(count - 1)))
+                    : IndexSet((0..<count).filter { _ in random.chance(25) })
+                let destination = random.chance(50) ? (random.chance(50) ? 0 : count) : random.int(0...count)
+                description = "move \(Array(rows).prefix(8)) → \(destination)"
+                if let moved = document.movingRows(at: rows, to: destination) { description = model.change(to: moved.text) + " " + description }
+            case 12..<30 where count > 0:
+                let rows = IndexSet((0..<count).filter { _ in random.chance(random.chance(50) ? 15 : 60) })
+                let type = MarkdownListDocument.ListType.allCases[random.int(0...(MarkdownListDocument.ListType.allCases.count - 1))]
+                let checked = random.chance(50)
+                let wrapper = ["**", "*", "~~"][random.int(0...2)]
+                let remove = rows.allSatisfy {
+                    MarkdownListDocument.isWrapped((model.source as NSString).substring(with: document.rows[$0].contentRange), in: wrapper)
+                }
+                let change: MarkdownListDocument.RowsChange?
+                switch random.int(0...3) {
+                case 0: change = document.settingListType(in: rows, to: type); description = "type \(type)"
+                case 1: change = document.changingRows(rows) { $0.checkboxEdit(in: $1, checked: checked) }; description = "checkbox \(checked)"
+                case 2: change = document.changingRows(rows) { $0.resetEdit(at: $1) }; description = "reset"
+                default: change = document.changingRows(rows) { $0.wrapperEdit(in: $1, wrapper: wrapper, removing: remove) }; description = "wrap \(wrapper)"
+                }
+                description += " \(Array(rows).prefix(8))"
+                if let change { description = model.change(to: change.text) + " " + description }
+            case 30..<40 where !undo.isEmpty:
+                let previous = undo.removeLast()
+                redo.append(model.source)
+                description = model.change(to: previous) + " undo"
+                counts["undo", default: 0] += 1
+                guard model.assertConsistent(self, "step \(step): \(description)") else { return }
+                continue
+            case 40..<46 where !redo.isEmpty:
+                let next = redo.removeLast()
+                undo.append(model.source)
+                description = model.change(to: next) + " redo"
+                counts["redo", default: 0] += 1
+                guard model.assertConsistent(self, "step \(step): \(description)") else { return }
+                continue
+            default:
+                description = model.randomStep(using: &random)
+            }
+            if !(model.source as NSString).isEqual(to: before) {
+                undo.append(before)
+                redo = []
+            }
+            counts[String(description.prefix { $0 != " " }), default: 0] += 1
+            guard model.assertConsistent(self, "step \(step): \(description)") else { return }
+        }
+        model.install()
+        XCTAssertTrue(model.assertConsistent(self, "end"))
+        XCTAssertGreaterThan(counts["provisional", default: 0], steps / 5, "\(counts)")
+        XCTAssertGreaterThan(counts["undo", default: 0], steps / 30, "\(counts)")
+        XCTAssertGreaterThan(counts["install", default: 0], steps / 60, "\(counts)")
+    }
+
     // MARK: - Controller
 
     func testProvisionalEntryInstallsAFullRender() async throws {
@@ -215,6 +347,97 @@ import Torrey
         }
         XCTAssertGreaterThan(installs, 20)
         XCTAssertGreaterThan(provisionalSteps, 50)
+    }
+
+    /// The same two editors as above, taking mostly multi-row actions on rows
+    /// far apart (moves, type, checkbox, reset, wrap, toggle) and their undo
+    /// and redo, between keystrokes and selections.
+    func testProvisionalEditorTakesMultiRowActionsLikeFullRenders() async throws {
+        var random = SeededRandom(seed: 0x3A17)
+        let sources = [LargeMarkdownFixture.document(scale: 0.006)]
+            + ListsSpliceOracleTests.corpus.filter { !$0.isEmpty }.prefix(exhaustive ? 100 : 6)
+        var installs = 0, provisionalSteps = 0
+        for (number, source) in sources.enumerated() {
+            let (asyncWindow, provisional) = Self.editor(source)
+            let (fullWindow, full) = ListsSpliceControllerTests.editor(source)
+            defer { asyncWindow.close(); fullWindow.close(); provisional.finishEditingSession(); full.finishEditingSession() }
+            full.listsSplicesEnabled = false
+            var saved = ["", ""]
+            for (index, controller) in [provisional, full].enumerated() { controller.onTextChange = { saved[index] = $0 } }
+            await provisional.settleListsRendering()
+            var history: [String] = []
+            for step in 0..<(number == 0 ? 60 : 25) * (exhaustive ? 6 : 1) {
+                let action = Self.randomMultiRowAction(rows: full.listsEditor.listRows.count, using: &random)
+                history.append("\(action)\(provisional.listsIsProvisional ? " (provisional)" : "")")
+                for (controller, window) in [(provisional, asyncWindow), (full, fullWindow)] { Self.perform(action, on: controller, in: window) }
+                var context = "source \(number) step \(step) \(action)"
+                if random.chance(20) {
+                    await provisional.settleListsRendering()
+                    installs += 1
+                    context += " (installed)"
+                }
+                let comparable = Self.rowsAreWellFormed(full)
+                if provisional.listsIsProvisional {
+                    provisionalSteps += 1
+                    if let issue = provisional.listsProvisionalInconsistency() {
+                        XCTFail("\(context): \(issue)\nhistory: \(history.suffix(12))")
+                        return
+                    }
+                    guard Self.sameState(provisional, full, context, self, comparingDisplay: false, comparingSelection: comparable) else { return }
+                } else {
+                    if let mismatch = provisional.listsSpliceMismatch() { XCTFail("\(context): \(mismatch)"); return }
+                    guard Self.sameState(provisional, full, context, self, comparingSelection: comparable) else { return }
+                }
+                XCTAssertEqual(saved[0], saved[1], context)
+            }
+            await provisional.settleListsRendering()
+            XCTAssertFalse(provisional.listsIsProvisional, "source \(number)")
+            XCTAssertNil(provisional.listsSpliceMismatch(), "source \(number)")
+            XCTAssertTrue(Self.sameState(provisional, full, "source \(number) end", self, comparingSelection: Self.rowsAreWellFormed(full)))
+        }
+        XCTAssertGreaterThan(installs, 10)
+        XCTAssertGreaterThan(provisionalSteps, 40)
+    }
+
+    /// Time far moves and a spread-out change separately from the deterministic reuse checks.
+    func testFarChangesCostWhatTheyRewrite() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TORREY_LISTS_PERF"] == "1")
+        let source = LargeMarkdownFixture.document(scale: 0.25)
+        let (window, controller) = Self.editor(source)
+        defer { window.close(); controller.finishEditingSession() }
+        await controller.settleListsRendering()
+        let document = MarkdownListDocument(source)
+        let count = document.rows.count
+        let middle = try XCTUnwrap(document.rows.indices.dropFirst(count / 2).first { document.rows[$0].kind == .paragraph })
+        let items = document.rows.indices.filter { document.rows[$0].kind == .listItem && document.rows[$0].checkbox == nil }
+        let spread = IndexSet(stride(from: 0, to: items.count, by: items.count / 50).prefix(50).map { items[$0] })
+        let undo = try XCTUnwrap(controller.listsEditor.undoManager)
+        func seconds(_ body: () -> Void) -> Double {
+            let start = ContinuousClock.now
+            body()
+            let elapsed = ContinuousClock.now - start
+            return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        }
+        var moves: [Double] = []
+        moves.append(seconds { controller.moveListRow(middle, to: 0) })
+        moves.append(seconds { undo.undo() })
+        moves.append(seconds { undo.redo() })
+        moves.append(seconds { undo.undo() })
+        moves.append(seconds { controller.moveListRow(3, to: count) })
+        moves.append(seconds { undo.undo() })
+        XCTAssertTrue((controller.text as NSString).isEqual(to: source))
+        controller.listsEditor.setListSelection(spread, primary: spread.first!)
+        var changes: [Double] = []
+        changes.append(seconds { controller.setListTypes(spread, to: .toDo) })
+        changes.append(seconds { undo.undo() })
+        changes.append(seconds { undo.redo() })
+        XCTAssertEqual(MarkdownListDocument(controller.text).rows.filter { $0.listType == .toDo }.count,
+                       document.rows.filter { $0.listType == .toDo }.count + 50)
+        XCTAssertTrue(controller.listsIsProvisional)
+        XCTAssertNil(controller.listsProvisionalInconsistency())
+        let describe = { (times: [Double]) in times.map { String(format: "%.3f", $0) }.joined(separator: " ") }
+        XCTAssertLessThan(moves.reduce(0, +), 1.5, "moves, undo, redo: \(describe(moves)) s")
+        XCTAssertLessThan(changes.reduce(0, +), 1.0, "50-row change, undo, redo: \(describe(changes)) s")
     }
 
     // MARK: - Full renders in flight
@@ -388,8 +611,16 @@ import Torrey
     private enum Action: CustomStringConvertible {
         case begin(Int), insertAt(Int, Int), select(Int), finish, type(String), backspace, toggle(Int), undo, redo
         case move(Int, Int), setType(Int, MarkdownListDocument.ListType), reset(Int), complete(Int)
+        case moveRows(IndexSet, Int), setTypes(IndexSet, MarkdownListDocument.ListType), completeRows(IndexSet), resetRows(IndexSet)
+        case wrapRows(IndexSet), toggleRows(IndexSet)
         var description: String {
             switch self {
+            case .moveRows(let rows, let destination): "move rows \(Array(rows).prefix(6)) → \(destination)"
+            case .setTypes(let rows, let type): "type rows \(Array(rows).prefix(6)) \(type)"
+            case .completeRows(let rows): "complete rows \(Array(rows).prefix(6))"
+            case .resetRows(let rows): "reset rows \(Array(rows).prefix(6))"
+            case .wrapRows(let rows): "wrap rows \(Array(rows).prefix(6))"
+            case .toggleRows(let rows): "toggle rows \(Array(rows).prefix(6))"
             case .begin(let row): "begin \(row)"
             case .insertAt(let row, let offset): "insert at \(row)+\(offset)"
             case .select(let row): "select \(row)"
@@ -404,6 +635,41 @@ import Torrey
             case .reset(let row): "reset \(row)"
             case .complete(let row): "complete \(row)"
             }
+        }
+    }
+
+    /// A multi-row action (rows spread over the document, a run, or one far
+    /// row), undo or redo most of the time, otherwise a one-row action that
+    /// does not edit text in a row (the other test types).
+    private static func randomMultiRowAction(rows: Int, using random: inout SeededRandom) -> Action {
+        guard rows > 1, random.chance(70) else {
+            while true {
+                let action = randomAction(rows: rows, using: &random)
+                switch action {
+                case .begin, .insertAt, .type, .backspace: continue
+                default: return action
+                }
+            }
+        }
+        let selection: IndexSet
+        switch random.int(0...2) {
+        case 0: selection = IndexSet((0..<rows).filter { _ in random.chance(random.chance(50) ? 5 : 30) })
+        case 1:
+            let start = random.int(0...(rows - 1))
+            selection = IndexSet(integersIn: start..<min(rows, start + random.int(2...6)))
+        default: selection = IndexSet(integer: random.chance(50) ? random.int(0...min(3, rows - 1)) : random.int(max(0, rows - 4)...(rows - 1)))
+        }
+        guard !selection.isEmpty else { return .undo }
+        let types = MarkdownListDocument.ListType.allCases
+        switch random.int(0...99) {
+        case 0..<22: return .moveRows(selection, random.chance(60) ? (random.chance(50) ? 0 : rows) : random.int(0...rows))
+        case 22..<36: return .setTypes(selection, types[random.int(0...(types.count - 1))])
+        case 36..<44: return .completeRows(selection)
+        case 44..<52: return .resetRows(selection)
+        case 52..<60: return .wrapRows(selection)
+        case 60..<66: return .toggleRows(selection)
+        case 66..<86: return .undo
+        default: return .redo
         }
     }
 
@@ -459,6 +725,30 @@ import Torrey
         case .setType(let row, let type): controller.setListType(row, to: type)
         case .reset(let row): controller.resetListRow(row)
         case .complete(let row): controller.setListCheckbox(row, checked: true)
+        case .moveRows(let rows, let destination):
+            select(rows)
+            controller.moveListRows(rows, to: destination)
+        case .setTypes(let rows, let type):
+            select(rows)
+            controller.setListTypes(rows, to: type)
+        case .completeRows(let rows):
+            select(rows)
+            if let first = rows.first { controller.setListCheckbox(first, checked: true) }
+        case .resetRows(let rows):
+            select(rows)
+            if let first = rows.first { controller.resetListRow(first) }
+        case .wrapRows(let rows):
+            select(rows)
+            controller.toggleMarkdownWrapper("**")
+        case .toggleRows(let rows):
+            select(rows)
+            controller.toggleCheckboxOnCurrentLine()
+        }
+        func select(_ rows: IndexSet) {
+            // Not while editing: these act on the selected rows, as from the row menu.
+            if view.listsEditing { view.onFinishListEditing?() }
+            let rows = rows.filteredIndexSet { view.listRows.indices.contains($0) }
+            if let first = rows.first { view.setListSelection(rows, primary: first) }
         }
     }
 
@@ -561,6 +851,8 @@ import Torrey
 @MainActor struct ProvisionalModel {
     private(set) var presentation: MacListsPresentation
     private(set) var display: NSMutableAttributedString
+    /// The storage edits the last `edit` or `change(to:)` applied (none after a rebuild).
+    private(set) var lastEdits: [MacListsPresentation.StorageEdit] = []
     var source: String { presentation.source }
     private let rendering: MacListsPresentation.Rendering
 
@@ -610,13 +902,14 @@ import Torrey
     mutating func edit(_ range: NSRange, _ replacement: String, raw: Int?? = .none) -> String {
         let newSource = (source as NSString).replacingCharacters(in: range, with: replacement)
         let previousRaw = presentation.rawRow
+        lastEdits = []
         var kind = "fast"
         if let change = presentation.edit(range, replacement: replacement, newSource: newSource, using: rendering) {
             apply([change.storage])
         } else if presentation.isAuthoritative,
                   let edits = presentation.spliceProvisionally(range, replacement: replacement, newSource: newSource,
                                                                window: max(0, (presentation.document.row(atSourceLocation: range.location) ?? 0) - 3)..<((presentation.document.row(atSourceLocation: range.location) ?? 0) + 4),
-                                                               using: rendering) {
+                                                               display: display, using: rendering) {
             apply(edits)
             kind = "provisional"
         } else {
@@ -629,8 +922,22 @@ import Torrey
         return kind
     }
 
+    /// Changes the source to `text` as one replacement, the way the editor
+    /// applies a row move, a multi-row change, or the undo of one.
+    @discardableResult
+    mutating func change(to text: String) -> String {
+        guard let difference = MacEditorViewController.listsDifference(from: source as NSString, to: text as NSString) else {
+            lastEdits = []
+            return "none"
+        }
+        let kind = edit(difference.range, difference.replacement)
+        XCTAssertTrue((source as NSString).isEqual(to: text))
+        return kind
+    }
+
     private mutating func apply(_ edits: [MacListsPresentation.StorageEdit]) {
         for edit in edits { display.replaceCharacters(in: edit.range, with: edit.replacement) }
+        lastEdits += edits
     }
 
     /// One random action: raw-row moves, inert and structural edits, moves,

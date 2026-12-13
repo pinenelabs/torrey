@@ -257,6 +257,230 @@ import Torrey
         }
     }
 
+    // MARK: - Large-document gaps
+
+    /// Lists actions beyond a one-row keystroke, on a large document, through
+    /// the controller: moves to either end, several rows at once, changes to
+    /// 5 and 50 spread-out rows, and what typing leaves in the undo stack.
+    ///
+    /// Each action is timed from a settled state (the full render installed),
+    /// so its number is the main-actor cost of the action itself. It is then
+    /// checked (the text changed as the action says; undo restores the original
+    /// text, redo the changed one), and undone and redone with the same
+    /// timing, so the next action starts from the original text.
+    ///
+    /// `counts` columns are `spliced/full/whole`: Lists splices applied, full
+    /// renders on the main actor, and provisional states built whole, during
+    /// that step. `provisional` is whether the state straight after the step
+    /// is provisional (waiting for an off-main full render).
+    func testLargeDocumentGaps() async throws {
+        let keyCount = max(1, Int(environment["TORREY_LISTS_PERF_KEYS"] ?? "") ?? 50)
+        report("large-document gaps: milliseconds on the main actor from a settled state; counts = spliced/full/whole")
+        report(columns(["scale", "chars", "rows", "action", "k", "do", "doProvisional", "doCounts", "undo", "undoProvisional",
+                        "undoCounts", "redo", "redoProvisional", "redoCounts"]))
+        for scale in scales {
+            let source = LargeMarkdownFixture.document(scale: scale)
+            let (window, controller) = Self.editor()
+            defer { window.close(); controller.finishEditingSession() }
+            controller.text = source
+            controller.setMode(.lists)
+            controller.view.layoutSubtreeIfNeeded()
+            await controller.settleListsRendering()
+            let document = MarkdownListDocument(source)
+            let rowCount = document.rows.count
+            XCTAssertEqual(controller.listsEditor.listRows.count, rowCount)
+            XCTAssertFalse(controller.listsIsProvisional)
+
+            func measure(_ action: String, k: Int = 1, select: IndexSet? = nil, _ change: () -> Void,
+                         verify: (MarkdownListDocument) -> Void) async {
+                await measureGap(action, k: k, scale: scale, source: source, controller: controller, select: select,
+                                 change: change) { verify(MarkdownListDocument($0)) }
+            }
+            func text(_ document: MarkdownListDocument, row: Int) -> String {
+                (document.source as NSString).substring(with: document.rows[row].range)
+            }
+
+            // 1. One row to the top and to the bottom.
+            let middle = Self.middleParagraphRow(in: document)
+            await measure("moveTop", { controller.moveListRow(middle, to: 0) }, verify: { moved in
+                XCTAssertEqual(moved.rows.count, rowCount)
+                XCTAssertEqual(text(moved, row: 0), text(document, row: middle))
+            })
+            let near = min(10, rowCount - 2)
+            await measure("moveBottom", { controller.moveListRow(near, to: rowCount) }, verify: { moved in
+                XCTAssertEqual(moved.rows.count, rowCount)
+                XCTAssertEqual(text(moved, row: rowCount - 1), text(document, row: near))
+            })
+
+            // 2. Five rows spread over the document to the top.
+            let moving = Self.spreadRows(in: document, count: 5)
+            XCTAssertEqual(moving.count, 5)
+            await measure("moveRows", k: 5, select: moving, { controller.moveListRows(moving, to: 0) }, verify: { moved in
+                XCTAssertEqual(moved.rows.count, rowCount)
+                for (slot, row) in moving.enumerated() { XCTAssertEqual(text(moved, row: slot), text(document, row: row)) }
+            })
+
+            // 3. Changes to k spread-out rows: list items (each qualifies for every change below).
+            let ns = source as NSString
+            let toDoRows = document.rows.filter { $0.listType == .toDo }.count
+            let completedRows = document.rows.filter { $0.listType == .completed }.count
+            let listItems = document.rows.filter { $0.kind == .listItem }.count
+            for k in [5, 50] {
+                let rows = Self.spreadRows(in: document, count: k) { row in
+                    guard row.kind == .listItem, row.checkbox == nil, row.contentRange.length > 0 else { return false }
+                    let content = ns.substring(with: row.contentRange)
+                    return !(content.hasPrefix("**") && content.hasSuffix("**"))
+                }
+                XCTAssertEqual(rows.count, k)
+                let first = rows.first ?? 0
+                await measure("setListTypes", k: k, select: rows, { controller.setListTypes(rows, to: .toDo) }, verify: { changed in
+                    XCTAssertEqual(changed.rows.filter { $0.listType == .toDo }.count - toDoRows, k)
+                })
+                await measure("setListCheckbox", k: k, select: rows, { controller.setListCheckbox(first, checked: true) }, verify: { changed in
+                    XCTAssertEqual(changed.rows.filter { $0.listType == .completed }.count - completedRows, k)
+                })
+                await measure("resetListRow", k: k, select: rows, { controller.resetListRow(first) }, verify: { changed in
+                    XCTAssertEqual(listItems - changed.rows.filter { $0.kind == .listItem }.count, k)
+                })
+                await measure("wrap", k: k, select: rows, { controller.toggleMarkdownWrapper("**") }, verify: { changed in
+                    XCTAssertEqual(changed.source.utf16.count - source.utf16.count, 4 * k)
+                })
+            }
+        }
+
+        report("undo memory: typing \(keyCount) keystrokes in one row; MB = process phys_footprint (TASK_VM_INFO)")
+        report("firstKey = growth by the first keystroke, raw/key and settled/key = growth over all keystrokes, per keystroke,")
+        report("before/after the final render settles and free memory is returned; undoAll = every undo until the stack is empty;")
+        report("stackMB = what clearing the undo and redo stacks afterwards returns; calibrationMB = what a touched 64 MB buffer reads")
+        report(columns(["scale", "chars", "keys", "baseMB", "firstKeyMB", "rawPerKeyMB", "settledPerKeyMB", "keyMeanMs", "keyMaxMs",
+                        "undoCalls", "undoAllMs", "stackMB", "calibrationMB"]))
+        for scale in scales {
+            let source = LargeMarkdownFixture.document(scale: scale)
+            let (window, controller) = Self.editor()
+            defer { window.close(); controller.finishEditingSession() }
+            controller.text = source
+            controller.setMode(.lists)
+            controller.view.layoutSubtreeIfNeeded()
+            await controller.settleListsRendering()
+            let target = Self.middleParagraphRow(in: MarkdownListDocument(source))
+            controller.beginEditingListRow(target)
+            let field = try XCTUnwrap(window.firstResponder as? ListsInlineTextView, "inline editor did not take focus")
+            let manager = try XCTUnwrap(controller.listsEditor.undoManager)
+            manager.removeAllActions()
+            await controller.settleListsRendering()
+            _ = malloc_zone_pressure_relief(nil, 0)
+            let base = Self.footprintMegabytes()
+
+            var raw = [base], keys: [Double] = []
+            for _ in 0..<keyCount {
+                autoreleasepool {
+                    keys.append(seconds { field.insertText("x", replacementRange: field.selectedRange()) })
+                    raw.append(Self.footprintMegabytes())
+                }
+            }
+            XCTAssertEqual(controller.text.utf16.count, source.utf16.count + keyCount)
+            await controller.settleListsRendering()
+            _ = malloc_zone_pressure_relief(nil, 0)
+            let settled = Self.footprintMegabytes()
+
+            var undoCalls = 0
+            let undoAll = seconds {
+                while manager.canUndo, undoCalls < keyCount + 5 {
+                    manager.undo()
+                    undoCalls += 1
+                }
+            }
+            XCTAssertTrue(controller.text == source, "undoing every keystroke did not restore the original text")
+            await controller.settleListsRendering()
+            _ = malloc_zone_pressure_relief(nil, 0)
+            let beforeClearing = Self.footprintMegabytes()
+            manager.removeAllActions()
+            _ = malloc_zone_pressure_relief(nil, 0)
+            let stack = beforeClearing - Self.footprintMegabytes()
+            // The instrument itself: a touched buffer must read as its size.
+            let calibration = Self.touchedBufferMegabytes(64)
+            report(columns([String(scale), "\(source.utf16.count)", "\(keyCount)", f(base, digits: 1), f(raw[1] - raw[0], digits: 2),
+                            f((raw[keyCount] - base) / Double(keyCount), digits: 3), f((settled - base) / Double(keyCount), digits: 3),
+                            f(keys.reduce(0, +) / Double(keyCount) * 1000, digits: 2), f((keys.max() ?? 0) * 1000, digits: 2),
+                            "\(undoCalls)", f(undoAll * 1000, digits: 1), f(stack, digits: 1), f(calibration, digits: 1)]))
+        }
+    }
+
+    /// One Lists action from a settled state: times `change`, checks its result
+    /// with `verify`, then times its undo and redo, and undoes it again.
+    private func measureGap(_ action: String, k: Int, scale: Double, source: String, controller: MacEditorViewController,
+                            select: IndexSet?, change: () -> Void, verify: (String) -> Void) async {
+        let view = controller.listsEditor
+        if let select, let first = select.first { view.setListSelection(select, primary: first) }
+        let did = await gapStep(controller, change)
+        let changed = controller.text
+        XCTAssertFalse(changed == source, "\(action) k=\(k): the action changed nothing")
+        verify(changed)
+        let undo = await gapStep(controller) { view.undoManager?.undo() }
+        XCTAssertTrue(controller.text == source, "\(action) k=\(k): undo did not restore the original text")
+        let redo = await gapStep(controller) { view.undoManager?.redo() }
+        XCTAssertTrue(controller.text == changed, "\(action) k=\(k): redo did not reapply the change")
+        _ = await gapStep(controller) { view.undoManager?.undo() }
+        XCTAssertTrue(controller.text == source, "\(action) k=\(k): the second undo did not restore the original text")
+        await controller.settleListsRendering()
+        report(columns([String(scale), "\(source.utf16.count)", "\(view.listRows.count)", action, "\(k)",
+                        f(did.seconds * 1000, digits: 2), "\(did.provisional)", did.counts,
+                        f(undo.seconds * 1000, digits: 2), "\(undo.provisional)", undo.counts,
+                        f(redo.seconds * 1000, digits: 2), "\(redo.provisional)", redo.counts]))
+    }
+
+    /// The main-actor cost of `body`, started once the last full render is
+    /// installed, and what the Lists state is straight after.
+    private func gapStep(_ controller: MacEditorViewController, _ body: () -> Void) async -> (seconds: Double, provisional: Bool, counts: String) {
+        // Close the undo group of the step before and run what it queued, then let the render settle.
+        Self.runLoopTurn()
+        await controller.settleListsRendering()
+        let splices = controller.listsSpliceCount, renders = controller.listsFullRenderCount, whole = controller.listsProvisionalCount
+        let elapsed = seconds(body)
+        return (elapsed, controller.listsIsProvisional,
+                "\(controller.listsSpliceCount - splices)/\(controller.listsFullRenderCount - renders)/\(controller.listsProvisionalCount - whole)")
+    }
+
+    /// `count` rows spread evenly over the document, each the first row from
+    /// the middle of its share of the document on that `qualifies`.
+    private static func spreadRows(in document: MarkdownListDocument, count: Int,
+                                   qualifies: (MarkdownListDocument.Row) -> Bool = { _ in true }) -> IndexSet {
+        let total = document.rows.count
+        var picked = IndexSet()
+        for slot in 0..<count {
+            let start = total * (2 * slot + 1) / (2 * count)
+            if let row = (start..<total).first(where: { !picked.contains($0) && qualifies(document.rows[$0]) }) { picked.insert(row) }
+        }
+        return picked
+    }
+
+    /// How much more `footprintMegabytes()` reads while a buffer of `megabytes` MB, written to, is live.
+    private static func touchedBufferMegabytes(_ megabytes: Int) -> Double {
+        let before = footprintMegabytes()
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: megabytes << 20, alignment: 16384)
+        defer { buffer.deallocate() }
+        for offset in stride(from: 0, to: buffer.count, by: 4096) { buffer[offset] = 1 }
+        return footprintMegabytes() - before
+    }
+
+    /// One run-loop turn (`run(until:)` is unavailable directly in async code).
+    private static func runLoopTurn() { RunLoop.main.run(until: Date()) }
+
+    /// The process's `phys_footprint` in MB, read after a run-loop turn inside an autorelease pool.
+    private static func footprintMegabytes() -> Double {
+        autoreleasepool {
+            RunLoop.main.run(until: Date())
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) { pointer in
+                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return status == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : .nan
+        }
+    }
+
     /// What one keystroke's splice costs, piece by piece: the model splice and
     /// what the editor does around it, each repeated on the same large document.
     func testKeystrokeBreakdown() async throws {

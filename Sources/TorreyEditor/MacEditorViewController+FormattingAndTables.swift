@@ -260,17 +260,13 @@ extension MacEditorViewController {
         if mode == .lists, !textView.listsEditing {
             let document = listDocument(for: text)
             let rows = textView.selectedListRows
-            func wrapped(_ body: String) -> Bool {
-                body.hasPrefix(wrapper) && body.hasSuffix(wrapper) && body.count >= wrapper.count * 2
+            let remove = rows.allSatisfy {
+                document.rows.indices.contains($0)
+                    && MarkdownListDocument.isWrapped((text as NSString).substring(with: document.rows[$0].contentRange), in: wrapper)
             }
-            let remove = rows.allSatisfy { document.rows.indices.contains($0) && wrapped((text as NSString).substring(with: document.rows[$0].contentRange)) }
-            if let change = document.changingRows(rows, transform: { document, index in
-                let range = document.rows[index].contentRange
-                let body = (document.source as NSString).substring(with: range)
-                guard !body.isEmpty, remove || !wrapped(body) else { return nil }
-                let replacement = remove ? String(body.dropFirst(wrapper.count).dropLast(wrapper.count)) : wrapper + body + wrapper
-                return ((document.source as NSString).replacingCharacters(in: range, with: replacement), document.rows[index].range.location)
-            }) { changeListRows(change, name: Self.undoActionName(forWrapper: wrapper)) }
+            if let change = document.changingRows(rows, transform: { $0.wrapperEdit(in: $1, wrapper: wrapper, removing: remove) }) {
+                changeListRows(change, name: Self.undoActionName(forWrapper: wrapper))
+            }
             return
         }
         let selection = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()

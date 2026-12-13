@@ -12,6 +12,12 @@ import Torrey
 // MARK: - NSTextViewDelegate
 
 extension MacEditorViewController: NSTextViewDelegate {
+    public func textView(_ view: NSTextView, willCheckTextIn range: NSRange, options: [NSSpellChecker.OptionKey: Any] = [:],
+                         types checkingTypes: UnsafeMutablePointer<NSTextCheckingTypes>) -> [NSSpellChecker.OptionKey: Any] {
+        if mode == .lists, view === textView { checkingTypes.pointee = 0 }
+        return options
+    }
+
 
     public func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         applyTextInput(textView, range: affectedCharRange, replacementString: replacementString)
@@ -283,10 +289,13 @@ extension MacEditorViewController: NSTextViewDelegate {
                 editReplacement = kept.replacement
             }
 
-            // Apply the edit to the source string, natively outside Lists
-            // (see `String.replacingUTF16Range`).
-            source = legacyFullPaths || mode == .lists ? nsSource.replacingCharacters(in: editRange, with: editReplacement)
-                : source.replacingUTF16Range(editRange, with: editReplacement)
+            if legacyFullPaths {
+                source = nsSource.replacingCharacters(in: editRange, with: editReplacement)
+            } else if mode == .lists {
+                source = source.replacingListsRange(editRange, with: editReplacement)
+            } else {
+                source = source.replacingUTF16Range(editRange, with: editReplacement)
+            }
             let sourceCursorPos = cursorOverride ?? (editRange.location + (editReplacement as NSString).length)
             if mode == .lists {
                 // `applyFormattingSource`'s Lists path, with the edit itself, so
