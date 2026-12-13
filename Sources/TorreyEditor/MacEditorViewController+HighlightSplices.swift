@@ -192,7 +192,7 @@ extension MacEditorViewController {
 
     /// Purges the storage's text elements once `elementCachePurgeDelay`
     /// passes without another splice (each reschedules).
-    private func scheduleElementCachePurge() {
+    func scheduleElementCachePurge() {
         elementCachePurgeTask?.cancel()
         guard let delay = elementCachePurgeDelay else { return }
         elementCachePurgeTask = Task { [weak self] in
@@ -270,7 +270,7 @@ extension MacEditorViewController {
     }
 
     /// Replaces the storage's contents with themselves (delete, then insert),
-    /// keeping the selection, the viewport and the Text or Highlight state.
+    /// keeping the selection, the viewport and the Text, Highlight or Render state.
     /// TextKit then forgets the text elements it cached: once the whole
     /// document was laid out (a scroll-through), every length-changing edit
     /// shifts every cached element after it, ~55 ms near the
@@ -279,33 +279,37 @@ extension MacEditorViewController {
     /// fonts could differ, a pointer tracking a selection).
     @discardableResult
     func purgeTextElementCache() -> Duration? {
-        guard mode == .text || mode == .highlight, let storage = textView.textStorage, storage.length > 0, !textView.hasMarkedText(),
+        let rendering = mode == .render
+        guard mode == .text || mode == .highlight || rendering, let storage = textView.textStorage, storage.length > 0, !textView.hasMarkedText(),
               !textView.isChangingTextComposition, !textView.inLiveResize, !textView.hasLiveResizeScrollAnchor,
               !textView.isTrackingPointer,
-              !Self.containsTextVariationSelector(storageText) else { return nil }
+              !Self.containsTextVariationSelector(rendering ? originalTextBeforeRender ?? "" : storageText) else { return nil }
         let start = ContinuousClock.now
-        let presentationCurrent = highlightPresentationIsCurrent(highlightStylingKey())
-        let provisionalCurrent = highlightProvisional != nil && highlightProvisionalStorageRevision == textView.storageEditRevision
-        let source = storageText
+        let presentationCurrent = !rendering && highlightPresentationIsCurrent(highlightStylingKey())
+        let provisionalCurrent = !rendering && highlightProvisional != nil && highlightProvisionalStorageRevision == textView.storageEditRevision
+        let renderCurrent = rendering && renderPresentationIsCurrent()
+        let source = rendering ? "" : storageText
         let contents = NSAttributedString(attributedString: storage)
         let selection = textView.selectedRanges
         // The caret's source position is unchanged: nothing to report.
         caretReportDeferrals += 1
         defer { caretReportDeferrals -= 1 }
         isBatchEditing = true
-        editingStorage(toShow: source) {
-            textView.performWithoutScrolling(mapping: MacEditorTextView.ViewportMapping(toSource: { $0 }, fromSource: { $0 })) {
+        let purge = {
+            self.textView.performWithoutScrolling(mapping: MacEditorTextView.ViewportMapping(toSource: { $0 }, fromSource: { $0 })) {
                 storage.beginEditing()
                 storage.deleteCharacters(in: NSRange(location: 0, length: storage.length))
                 storage.insert(contents, at: 0)
                 storage.endEditing()
             }
         }
+        if rendering { purge() } else { editingStorage(toShow: source, purge) }
         textView.selectedRanges = selection
         isBatchEditing = false
         // The same characters and attributes: whatever described them still does.
         if presentationCurrent { highlightPresentationRevision = textView.storageEditRevision }
         if provisionalCurrent { highlightProvisionalStorageRevision = textView.storageEditRevision }
+        if renderCurrent { renderPresentationRevision = textView.storageEditRevision }
         return ContinuousClock.now - start
     }
 

@@ -383,6 +383,125 @@ import Torrey
         return lines
     }
 
+    // MARK: - Render keystroke and caret-move percentiles
+
+    /// Render keystrokes (window splices) and caret moves into another block
+    /// (raw-block splices) by position in the document — near the top, the
+    /// middle and the end — first with only the viewport laid out, then after
+    /// the whole document was laid out (as a scroll-through leaves it), then after purging TextKit's element cache. Then keys the splice
+    /// declines (a bracket, a fence typed into prose, a character the fonts
+    /// lack, Return on a code fence line), which render in full.
+    ///
+    ///     TORREY_EDITOR_PERF=1 TORREY_EDITOR_PERF_SCALES=0.25,1.0 swift test -c release -Xswiftc -enable-testing \
+    ///         --filter EditorPerformanceTests/testRenderSpliceKeystrokes
+    ///
+    /// `TORREY_EDITOR_PERF_KEYS` sets the keys and moves per position (default 20).
+    /// Seconds; key = `insertText`, move = `goToSourceLocation` to the next (or
+    /// previous) prose paragraph, display = the layout and display pass after it.
+    func testRenderSpliceKeystrokes() throws {
+        let keys = Int(environment["TORREY_EDITOR_PERF_KEYS"] ?? "") ?? 20
+        report("render splices (seconds): key = insertText p50/p95/max, move = caret into the next or previous paragraph p50/p95/max,")
+        report("display = layout+display after each p50/p95; layout = viewport, full (whole document laid out first), purged (full, then purged)")
+        report(columns(["scale", "chars", "layout", "position", "key.p50", "key.p95", "key.max", "display.p50", "display.p95", "keys spliced",
+                        "move.p50", "move.p95", "move.max", "mdisplay.p50", "mdisplay.p95", "moves spliced", "storage.p50"]))
+        var declineLines: [String] = []
+        for scale in scales {
+            let source = LargeMarkdownFixture.document(scale: scale)
+            let length = source.utf16.count
+            let (window, controller) = Self.editor(showsRawBlock: showsRawBlock)
+            defer { window.close(); controller.finishEditingSession() }
+            let textView = controller.listsEditor
+            // Purges are measured on their own below, not when changes stop.
+            controller.elementCachePurgeDelay = nil
+            controller.text = source
+            controller.setMode(.render)
+            XCTAssertTrue(window.makeFirstResponder(textView))
+            settle(controller)
+            let layouts = environment["TORREY_EDITOR_PERF_RENDER_LAYOUTS"].map { $0.split(separator: ",").map(String.init) } ?? ["viewport", "full", "purged"]
+            for layout in layouts {
+                if layout == "purged-viewport" {
+                    let purge = controller.purgeTextElementCache().map(Self.seconds) ?? -1
+                    report(columns([String(scale), "\(length)", "purge", "-", f(purge, digits: 4)]))
+                    settle(controller)
+                }
+                if layout == "full" || layout == "purged", let manager = textView.textLayoutManager, let content = manager.textContentManager {
+                    manager.ensureLayout(for: content.documentRange)
+                    settle(controller)
+                }
+                if layout == "purged" {
+                    let purge = controller.purgeTextElementCache().map(Self.seconds) ?? -1
+                    report(columns([String(scale), "\(length)", "purge", "-", f(purge, digits: 4)]))
+                    settle(controller)
+                }
+                for (name, fraction) in [("top", 0.05), ("middle", 0.5), ("end", 0.95)] {
+                    let current = controller.text
+                    let ends = Self.proseLineEnds(in: current)
+                    let index = ends.firstIndex { $0 >= Int(Double(current.utf16.count) * fraction) } ?? (ends.count - 2)
+                    let target = ends[min(index, ends.count - 2)]
+                    controller.goToSourceLocation(target)
+                    settle(controller)
+                    let spliced = controller.renderSpliceCount
+                    var keyTimes: [Double] = [], displayTimes: [Double] = [], storageTimes: [Double] = []
+                    for _ in 0..<keys {
+                        keyTimes.append(seconds { textView.insertText("x", replacementRange: textView.selectedRange()) })
+                        storageTimes.append(Self.seconds(controller.lastRenderSpliceStorageDuration))
+                        displayTimes.append(seconds { display(controller) })
+                        runLoopOnce()
+                    }
+                    let keysSpliced = controller.renderSpliceCount - spliced
+                    // Caret moves between this paragraph and the next one (each a raw-block change).
+                    let moved = controller.renderRawBlockSpliceCount
+                    var moveTimes: [Double] = [], moveDisplays: [Double] = []
+                    for move in 0..<keys {
+                        let text = controller.text
+                        let lineEnds = Self.proseLineEnds(in: text)
+                        let here = lineEnds.firstIndex { $0 >= controller.sourceInsertionLocation } ?? 0
+                        let next = move % 2 == 0 ? min(here + 1, lineEnds.count - 1) : max(here - 1, 0)
+                        moveTimes.append(seconds { controller.goToSourceLocation(lineEnds[next]) })
+                        moveDisplays.append(seconds { display(controller) })
+                        runLoopOnce()
+                    }
+                    report(columns([String(scale), "\(length)", layout, name] + percentiles(keyTimes)
+                                   + Array(percentiles(displayTimes).prefix(2)) + ["\(keysSpliced)/\(keys)"]
+                                   + percentiles(moveTimes) + Array(percentiles(moveDisplays).prefix(2))
+                                   + ["\(controller.renderRawBlockSpliceCount - moved)/\(keys)", percentiles(storageTimes)[0]]))
+                }
+                if layout == "viewport" || layout == "full" { declineLines += renderDeclinedKeys(scale: scale, layout: layout, controller: controller) }
+            }
+            print("EDITORPERF render \(scale) declines \(controller.renderDeclines) moves \(controller.renderRawBlockDeclines)")
+        }
+        report("declined Render keys (seconds): key = insertText (a full render), display = the pass after it")
+        report(columns(["scale", "layout", "key", "key", "display", "path"]))
+        for line in declineLines { report(line) }
+    }
+
+    /// Keys a Render splice declines, typed at the middle of `controller`'s text.
+    private func renderDeclinedKeys(scale: Double, layout: String, controller: MacEditorViewController) -> [String] {
+        let textView = controller.listsEditor
+        let text = controller.text as NSString
+        let middle = text.length / 2
+        let prose = Self.proseLineEnds(in: controller.text).first { $0 >= middle } ?? middle
+        var keys: [(String, Int, String)] = [("bracket", prose, "["), ("fence", prose, "```"), ("fallback", prose, "日")]
+        let fence = text.range(of: "```", options: [], range: NSRange(location: middle, length: text.length - middle))
+        if fence.location != NSNotFound {
+            var lineEnd = 0
+            text.getLineStart(nil, end: nil, contentsEnd: &lineEnd, for: fence)
+            keys.append(("code-return", lineEnd, "\n"))
+        }
+        var lines: [String] = []
+        for (name, location, key) in keys {
+            controller.goToSourceLocation(location)
+            settle(controller)
+            let spliced = controller.renderSpliceCount
+            let keyTime = seconds { textView.insertText(key, replacementRange: textView.selectedRange()) }
+            let displayTime = seconds { display(controller) }
+            lines.append(columns([String(scale), layout, name, f(keyTime, digits: 4), f(displayTime, digits: 4),
+                                  controller.renderSpliceCount > spliced ? "splice" : "full"]))
+            settle(controller)
+        }
+        return lines
+    }
+
     /// Runs the deferred main-queue hops a step left (callable from async tests).
     private func runLoopOnce() { RunLoop.main.run(until: Date()) }
 

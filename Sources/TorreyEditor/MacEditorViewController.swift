@@ -553,10 +553,14 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     }
 
     /// Position map from the last render (for translating rendered positions to
-    /// source positions). In Lists the presentation holds it, so a row splice can
+    /// source positions). In Lists and Render the presentation holds it, so a splice can
     /// change it in place.
     var currentPositionMap: PositionMap? {
-        get { mode == .lists && listsPresentation != nil ? listsPresentation?.map : storedPositionMap }
+        get {
+            if mode == .lists, let listsPresentation { return listsPresentation.map }
+            if mode == .render, let renderPresentation { return renderPresentation.map }
+            return storedPositionMap
+        }
         set { storedPositionMap = newValue }
     }
     private var storedPositionMap: PositionMap?
@@ -671,7 +675,73 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// Called on the main actor as a full Lists render starts off it (tests).
     var onListsFullRenderStart: (() -> Void)?
     var lastListsRenderedText = ""
-    var lastRenderedText = ""
+    // MARK: Render splices
+
+    /// Render mode's full render state (position map, task items,
+    /// decorations, raw block, splice facts), built by every full render and
+    /// kept equal to one by window splices while it describes the storage
+    /// (`renderPresentationIsCurrent`). Nil outside Render and with splices off.
+    var renderPresentation: RenderPresentation?
+    /// What the presentation's rendering depended on besides the source and raw block.
+    var renderPresentationKey: RenderStylingKey?
+    /// `storageEditRevision` right after the presentation last matched the
+    /// storage: any later storage edit not made by a splice or a full render
+    /// (a composition, a photo drop gap, an outside edit) changes it, and the
+    /// next change renders in full.
+    var renderPresentationRevision = 0
+    /// `listsSourceRevision` when `originalTextBeforeRender` last became the
+    /// presentation's source.
+    var renderPresentationSourceRevision = 0
+    /// Off renders every Render change in full, as before splicing (for comparisons).
+    var renderSplicesEnabled = true
+    /// Lets Render splices add or remove line breaks and blank lines
+    /// (`RenderPresentation.allowsLineStructureChanges`).
+    var renderLineStructureSplices = true
+    /// Render changes and raw-block moves applied by window splices, those the
+    /// presentation declined, by reason, and full Render renders (tests and timings).
+    var renderSpliceCount = 0
+    var renderRawBlockSpliceCount = 0
+    var renderDeclines: [RenderSpliceDecline: Int] = [:]
+    var renderRawBlockDeclines: [RenderSpliceDecline: Int] = [:]
+    /// Splices a full render disagreed with (`TORREY_RENDER_VERIFY_SPLICE=1`).
+    var renderVerifyMismatchCount = 0
+    /// How long the last Render splice's storage edits took (timings).
+    var lastRenderSpliceStorageDuration: Duration = .zero
+    /// Compare every Render splice with a full render (`TORREY_RENDER_VERIFY_SPLICE=1`).
+    let verifiesRenderSplices = ProcessInfo.processInfo.environment["TORREY_RENDER_VERIFY_SPLICE"] == "1"
+
+    /// The text Render or Lists last showed, which `textDidChange` compares
+    /// the storage with to find an edit made outside our paths: a full
+    /// render's text, plus the storage edits Render splices made since,
+    /// applied when it is read (instead of copying the storage's text after
+    /// every splice).
+    var lastRenderedText: String {
+        get {
+            if !lastRenderedTextEdits.isEmpty { applyLastRenderedTextEdits() }
+            return lastRenderedTextBase
+        }
+        set {
+            lastRenderedTextBase = newValue
+            lastRenderedTextEdits = []
+        }
+    }
+    private var lastRenderedTextBase = ""
+    private var lastRenderedTextEdits: [(range: NSRange, replacement: String)] = []
+
+    /// Records a storage edit a Render splice made, for `lastRenderedText`.
+    func recordRenderedTextEdit(_ range: NSRange, replacement: String) {
+        lastRenderedTextEdits.append((range, replacement))
+        // Bounded: one copy of the text per this many splices.
+        if lastRenderedTextEdits.count >= 64 { applyLastRenderedTextEdits() }
+    }
+
+    private func applyLastRenderedTextEdits() {
+        let text = NSMutableString(string: lastRenderedTextBase)
+        for edit in lastRenderedTextEdits { text.replaceCharacters(in: edit.range, with: edit.replacement) }
+        lastRenderedTextBase = String(text)
+        lastRenderedTextEdits = []
+    }
+
     var proseTail: RenderProseTail?
 
     /// Source range of the block currently open for editing in Render mode.
@@ -1699,6 +1769,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         // If leaving Render mode, restore original text and clean up
         if previousMode.usesRenderedText, let originalText = originalTextBeforeRender {
             originalTextBeforeRender = nil
+            renderPresentation = nil
             renderTaskItems = []
             currentPositionMap = nil
             cancelListsRendering()
@@ -1738,7 +1809,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// Maps the text shown now to the text shown after a change, through
     /// source coordinates: `toSource` reads the presentation before the
     /// change, `fromSource` the one after it.
-    private func viewportMapping() -> MacEditorTextView.ViewportMapping {
+    func viewportMapping() -> MacEditorTextView.ViewportMapping {
         MacEditorTextView.ViewportMapping(
             toSource: { [unowned self] in mode.usesRenderedText ? sourcePosition(fromRendered: $0) : $0 },
             fromSource: { [unowned self] in mode.usesRenderedText ? renderedPosition(fromSource: $0) : $0 })
@@ -1755,6 +1826,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     }
 
     func applyMode() {
+        if mode != .render { renderPresentation = nil }
         trailingTagInput?.removeFromSuperview()
         guard textView != nil, !isApplyingSettings else { return }
         textView.setAccessibilityCustomActions(recognizesFootnotes && mode == .render ? [

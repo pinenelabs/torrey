@@ -489,7 +489,7 @@ extension MacEditorViewController: NSTextViewDelegate {
 
     public func textViewDidChangeSelection(_ notification: Notification) {
         if mode == .render && textView.hasMarkedText() { return }
-        if mode == .render, !isBatchEditing, textView.textStorage?.length == (lastRenderedText as NSString).length {
+        if mode == .render, !isBatchEditing, textView.textStorage?.length == (renderPresentation?.displayLength ?? (lastRenderedText as NSString).length) {
             lastRenderedSelection = textView.selectedRange()
         }
         if mode == .lists && (textView.isChangingListComposition || textView.hasMarkedText()) { return }
@@ -529,7 +529,7 @@ extension MacEditorViewController: NSTextViewDelegate {
             if (blockChanged && (showSyntaxForActiveBlock || mode == .lists)) || revealIsStale(source: source)
                 || tableExpansionIsStale() {
                 isBatchEditing = true
-                if mode != .lists { reRender(source: source) }
+                if mode != .lists { showRenderSource(source, change: .rawBlock, sourceRevision: listsSourceRevision) }
                 else if !spliceListsRawRow() { renderLists(source: source, selection: sourceCursor, renderingAfter: listsRenderDebounce) }
 
                 let newRenderedCursor = renderedPosition(fromSource: sourceCursor)
@@ -699,8 +699,14 @@ extension MacEditorViewController: NSTextViewDelegate {
                   textView.storageEditRevision &- start.storage == textView.compositionEditRevision &- start.composition else { return nil }
             return ComposedChange(previous: snapshot.source, revision: start.storage)
         }
+        let renderComposed = start.flatMap { start -> RenderComposedChange? in
+            guard mode == .render, photoEdit == nil, replacement == change.replacement,
+                  textView.storageEditRevision &- start.storage == textView.compositionEditRevision &- start.composition else { return nil }
+            return RenderComposedChange(display: change.range, replacementLength: replacement.utf16.count, revision: start.storage)
+        }
         applyFormattingSource(after, selection: NSRange(location: photoEdit?.cursor ?? (editRange.location + replacement.utf16.count), length: 0),
-                              edit: composed == nil ? nil : (range, change.replacement), composed: composed)
+                              edit: composed == nil && renderComposed == nil ? nil : (range, replacement),
+                              composed: composed, renderComposed: renderComposed)
         registerFormattingUndo(snapshot.source, replacing: after,
                                edit: (editRange, replacement),
                                selection: range, name: "Edit Text")

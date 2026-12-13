@@ -102,6 +102,11 @@ extension MacEditorViewController {
     @discardableResult
     func toggleRenderCheckbox(at point: NSPoint) -> Bool {
         guard let item = taskItem(atRenderPoint: point) else { return false }
+        return toggleRenderCheckbox(item)
+    }
+
+    @discardableResult
+    func toggleRenderCheckbox(_ item: MarkdownRenderer.TaskItem) -> Bool {
         let source = text as NSString
         guard NSMaxRange(item.originalRange) <= source.length else { return false }
         let prefix = source.substring(with: item.originalRange) as NSString
@@ -443,11 +448,9 @@ extension MacEditorViewController {
         renderer.availableTableWidth = availableTableWidth
         renderer.expandedTableRanges = expandedTableRanges(rawBlock: rawBlock)
         if mode == .render { renderCount += 1 }
-        var renderResult = renderer.render(source, editingBlockRange: rawBlock, blockImages: imagesEnabled && mode == .render) { [self] reference in
-            guard imagesEnabled else { return .source }
-            guard mode == .render, hasImageAuthorization else { return .marker }
-            return isImageReferenceAuthorized(reference) ? .placeholder : .source
-        }
+        let blockImages = imagesEnabled && mode == .render
+        var renderResult = renderer.render(source, editingBlockRange: rawBlock, blockImages: blockImages,
+                                           imageRendering: renderImageRendering)
         renderedImages = renderResult.images.filter { $0.rendering == .placeholder }
         renderedLinks = mode == .render ? renderResult.links : []
         headingSourceStarts = mode == .render ? renderResult.headingSourceStarts : [:]
@@ -493,40 +496,7 @@ extension MacEditorViewController {
             styledText.addAttribute(.attachment, value: attachment, range: image.range)
             styledText.addAttribute(.toolTip, value: Self.compactImageFilename(image.reference), range: image.range)
         }
-        for image in renderedImages where !(compactsImages && mode == .render) {
-            let effectiveMaxWidth: CGFloat
-            if case .obsidianEmbed(let widthHint?) = image.reference.syntax, widthHint > 0 {
-                effectiveMaxWidth = min(width, CGFloat(widthHint))
-            } else {
-                effectiveMaxWidth = width
-            }
-            let photo = loadImage(for: image.reference)
-            let attachment = NSTextAttachment()
-            if let photo, photo.size.width > 0, photo.size.height > 0 {
-                let scale = min(1, effectiveMaxWidth / photo.size.width, 680 / photo.size.height)
-                attachment.image = photo
-                attachment.bounds = NSRect(x: 0, y: 0, width: max(1, photo.size.width * scale), height: max(1, photo.size.height * scale))
-            } else {
-                let size = NSSize(width: effectiveMaxWidth, height: 90)
-                attachment.image = NSImage(size: size, flipped: false) { rect in
-                    NSColor.quaternaryLabelColor.setFill(); NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-                    ("Photo unavailable" as NSString).draw(at: NSPoint(x: 12, y: 36), withAttributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.systemFont(ofSize: 14)])
-                    return true
-                }
-                attachment.bounds = NSRect(origin: .zero, size: size)
-            }
-            styledText.addAttribute(.attachment, value: attachment, range: image.range)
-            // Photos already occupy their own rendered paragraph. Keep their breathing
-            // room in layout attributes, never in source or position-map characters.
-            let paragraph = (styledText.attribute(.paragraphStyle, at: image.range.location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-            let photoSpacing = max(0, lineSpacing) * 4
-            paragraph.paragraphSpacingBefore = photoSpacing
-            paragraph.paragraphSpacing = photoSpacing
-            paragraph.lineSpacing = 0 // Do not add the prose spacing to the photo gap.
-            let paragraphRange = (styledText.string as NSString).paragraphRange(for: image.range)
-            styledText.addAttributes([.paragraphStyle: paragraph, .markdownParagraphSpacing: CGFloat.zero,
-                                      .markdownHeaderSpacing: CGFloat.zero], range: paragraphRange)
-        }
+        if !compactsImages || mode != .render { addPhotos(renderedImages, to: styledText, width: width) }
         // The text at the top of the viewport, found again through the source
         // (see `performWithoutScrolling`): the new display maps it as
         // `renderedPosition(fromSource:)` will once the state below is set.
@@ -571,8 +541,19 @@ extension MacEditorViewController {
         if notifyChange { notifyNativeTextChanged() }
         lastRenderedText = textView.string
         renderTaskItems = renderResult.taskItems
-        // Lists reads its map from the presentation, which must not share it.
-        currentPositionMap = mode == .lists ? nil : renderResult.positionMap
+        renderPresentation = nil
+        if mode == .render, renderSplicesEnabled, !legacyFullPaths, !compactsImages,
+           headingReveal == nil, findRevealBlockRange == nil, frontmatterPresentation == .source,
+           !recognizesFootnotes, linkResolver == nil, !renderResult.tableLayouts.contains(where: { $0.isWrapped || (!$0.isGrid && $0.requiredWidth != nil) }) {
+            var presentation = RenderPresentation(source: source, result: renderResult, rawBlock: rawBlock,
+                                                  blockImages: blockImages, renderer: renderer)
+            presentation.allowsLineStructureChanges = renderLineStructureSplices
+            renderPresentation = presentation
+            renderPresentationKey = renderStylingKey()
+            renderPresentationRevision = textView.storageEditRevision
+            renderPresentationSourceRevision = listsSourceRevision
+        }
+        currentPositionMap = mode == .lists || renderPresentation != nil ? nil : renderResult.positionMap
         textView.codeBlockPanels = renderResult.codeBlockPanels
         textView.blockquoteBars = renderResult.blockquoteBars
         textView.frontmatterTagRanges = renderResult.frontmatterTagRanges

@@ -93,6 +93,12 @@ enum EditorStorageComparison {
         /// A Highlight checkbox click at a source location (`toggleHighlightCheckbox(at:)`).
         case clickCheckbox(Int)
         case fontFamily(FontFamily), fontSize(CGFloat), lineSpacing(CGFloat), headerSpacing(CGFloat), largerHeadings(Bool)
+        /// A Render checkbox click on the `n`th task (`toggleRenderCheckbox(at:)`).
+        case renderCheckbox(Int)
+        /// `showSyntaxForActiveBlock`, `imagesEnabled`, `headerSizes`, `flowParagraphsInRender`.
+        case showSyntax(Bool), images(Bool), headerSizes(Bool), flow(Bool)
+        /// A text view command by selector name (`moveDown:`, `moveWordRight:`, ...).
+        case command(String)
 
         var description: String {
             switch self {
@@ -116,6 +122,12 @@ enum EditorStorageComparison {
             case .lineSpacing(let spacing): "line spacing \(spacing)"
             case .headerSpacing(let spacing): "header spacing \(spacing)"
             case .largerHeadings(let larger): "larger headings \(larger)"
+            case .renderCheckbox(let index): "render checkbox \(index)"
+            case .showSyntax(let shows): "show syntax \(shows)"
+            case .images(let enabled): "images \(enabled)"
+            case .headerSizes(let sizes): "header sizes \(sizes)"
+            case .flow(let flows): "flow \(flows)"
+            case .command(let name): name
             }
         }
     }
@@ -210,6 +222,12 @@ enum EditorStorageComparison {
         case .lineSpacing(let spacing): controller.lineSpacing = spacing
         case .headerSpacing(let spacing): controller.headerSpacing = spacing
         case .largerHeadings(let larger): controller.highlightHeaderSizes = larger
+        case .renderCheckbox(let index): controller.toggleRenderCheckbox(at: index)
+        case .showSyntax(let shows): controller.showSyntaxForActiveBlock = shows
+        case .images(let enabled): controller.imagesEnabled = enabled
+        case .headerSizes(let sizes): controller.headerSizes = sizes
+        case .flow(let flows): controller.flowParagraphsInRender = flows
+        case .command(let name): view.doCommand(by: NSSelectorFromString(name))
         }
     }
 

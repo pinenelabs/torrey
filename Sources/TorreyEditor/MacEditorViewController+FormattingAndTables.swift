@@ -150,6 +150,11 @@ extension MacEditorViewController {
         guard local.sourceTokens.isEmpty, local.lineCrossings.isEmpty,
               local.attributedString.length == ns.length - tail.sourceStart else { return false }
 
+        // The tail keeps every map edit intact but supersedes the splice facts.
+        if let presentation = renderPresentation {
+            currentPositionMap = presentation.map
+            renderPresentation = nil
+        }
         let fences = cachedRenderFences
         originalTextBeforeRender = source
         cachedRenderFences = fences // Neither the old nor new tail can contain a fence.
@@ -186,7 +191,7 @@ extension MacEditorViewController {
     /// known, is the change from the current source, so Text and Highlight
     /// apply it to the storage without comparing whole sources.
     func applyFormattingSource(_ source: String, selection: NSRange, edit: (range: NSRange, replacement: String)? = nil,
-                                       composed: ComposedChange? = nil) {
+                                       composed: ComposedChange? = nil, renderComposed: RenderComposedChange? = nil) {
         caretFollowGeneration &+= 1
         photoSelection = nil
         if mode == .lists {
@@ -195,12 +200,14 @@ extension MacEditorViewController {
         }
         isBatchEditing = true
         if mode.usesRenderedText {
+            let revision = listsSourceRevision
             let replacedTail = edit.map { replaceProseTail(source, editRange: $0.range, selection: selection) } ?? false
             if !replacedTail {
                 originalTextBeforeRender = source
                 activeEditingBlockRange = currentEditingBlock(in: source, at: selection.location)
                 expansionSelection = selection
-                reRender(source: source, notifyChange: false)
+                showRenderSource(source, change: edit.map { .edit($0.range, $0.replacement) } ?? .difference,
+                                 sourceRevision: revision, composed: renderComposed, notifyChange: false)
             }
         } else if legacyFullPaths {
             if let delta = MarkdownEditing.difference(from: textView.string, to: source) {
