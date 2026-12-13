@@ -22,11 +22,12 @@ nonisolated struct RenderedListLayout {
     }
 
     static func edits(tokens: [Token], in styled: NSAttributedString, editingRange: NSRange?,
-                      bodyFont: NSFont, checkboxSize: CGFloat) -> [MarkdownRenderer.OutputEdit] {
+                      bodyFont: NSFont, checkboxSize: CGFloat, listWidths: [Int: CGFloat] = [:],
+                      record: ([Int: MarkdownRenderer.WideMarker]) -> Void = { _ in }) -> [MarkdownRenderer.OutputEdit] {
         let text = styled.string as NSString
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
         var items: [ListItem] = []
-        var markerWidths: [Int: CGFloat] = [:]
+        var widest: [Int: MarkdownRenderer.WideMarker] = [:]
         for token in tokens where [.list, .taskChecked, .taskUnchecked].contains(token.kind) {
             guard token.range.length > 0, NSMaxRange(token.range) <= text.length,
                   editingRange.map({ NSIntersectionRange($0, token.range).length == 0 }) ?? true else { continue }
@@ -41,17 +42,20 @@ nonisolated struct RenderedListLayout {
             let columns = leading.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
             let marker = NSRange(location: token.range.location + leading.count, length: markerLength)
             let width = token.kind == .list ? styled.attributedSubstring(from: marker).size().width : checkboxSize
-            markerWidths[columns] = max(markerWidths[columns] ?? checkboxSize, width)
+            if width > (widest[columns]?.width ?? checkboxSize) {
+                widest[columns] = .init(location: paragraph.location, width: width)
+            }
             items.append(ListItem(paragraph: paragraph, leadingLength: leading.count,
                               separatorRange: NSRange(location: token.range.length - trailing.count, length: trailing.count),
                               columns: columns))
         }
+        record(widest)
         attachContinuations(to: &items, tokens: tokens, in: text, editingRange: editingRange)
         return items.flatMap { item -> [MarkdownRenderer.OutputEdit] in
             let markerIndent = CGFloat(item.columns) * spaceWidth
             let layout = Self(leadingLength: item.leadingLength, separatorRange: item.separatorRange,
                               markerIndent: markerIndent,
-                              textIndent: markerIndent + (markerWidths[item.columns] ?? checkboxSize) + spaceWidth)
+                              textIndent: markerIndent + max(listWidths[item.columns] ?? checkboxSize, widest[item.columns]?.width ?? checkboxSize) + spaceWidth)
             let continuations = item.continuations.map { line in
                 MarkdownRenderer.OutputEdit.listLayout(
                     Self(leadingLength: line.leadingLength, separatorRange: NSRange(location: 0, length: 0),

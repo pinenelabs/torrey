@@ -202,7 +202,7 @@ nonisolated public struct HighlightPresentation {
     /// spacing, and the storage's paragraph-uniform fixing) see the same
     /// paragraphs in the window as in the document. A U+2028 or U+0085 line
     /// break ends a line but not a paragraph.
-    private static func checkParagraphEdges(of window: NSRange, in source: NSString) throws(MarkdownSpliceDecline) {
+    static func checkParagraphEdges(of window: NSRange, in source: NSString) throws(MarkdownSpliceDecline) {
         if window.location > 0 {
             guard MarkdownSegments.isParagraphBreak(source.character(at: window.location - 1)) else { throw .paragraphBoundary }
             // The leading blank line must be its own paragraph, or a heading
@@ -217,7 +217,7 @@ nonisolated public struct HighlightPresentation {
 
     /// R4: no token (or tokenizer match) may reach the window's final line
     /// break, since the match could extend beyond the window in the full source.
-    private static func checkWindowEnd(_ tokens: [Token], _ crossings: [NSRange], in window: NSString,
+    static func checkWindowEnd(_ tokens: [Token], _ crossings: [NSRange], in window: NSString,
                                        atSourceEnd: Bool) throws(MarkdownSpliceDecline) {
         guard !atSourceEnd, window.length > 0 else { return }
         let last = MarkdownSegments.line(containing: window.length - 1, in: window)

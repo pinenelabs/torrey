@@ -173,8 +173,16 @@ nonisolated public final class MarkdownRenderer {
         public let url: URL
     }
 
+    /// A marker wider than a checkbox sets the text column for its entire
+    /// indentation level. Its rendered position lets a window detect removal.
+    struct WideMarker: Sendable {
+        let location: Int
+        let width: CGFloat
+    }
+
     /// Result of rendering Markdown text
     public struct RenderResult {
+        var wideMarkers: [Int: WideMarker] = [:]
         public let attributedString: NSAttributedString
         public let codeBlockRanges: [NSRange]
         /// The lines each of `codeBlockRanges` paints its background behind,
@@ -240,6 +248,7 @@ nonisolated public final class MarkdownRenderer {
 
     private let tokenizer = HighlightTokenizer()
     private let styler = HighlightStyler()
+    var effectiveCodeFontFamily: FontFamily { styler.effectiveCodeFontFamily }
     private let stripper = SyntaxStripper()
     private var checkboxImages: CheckboxImages?
 
@@ -459,22 +468,29 @@ nonisolated public final class MarkdownRenderer {
     ///     every image and literal-range query. `nil` parses here, once.
     /// - Returns: Formatted NSAttributedString with same styling as Highlight mode but syntax hidden
     public func render(_ markdown: String, editingBlockRange: NSRange? = nil, blockImages: Bool = false, parsed: MarkdownImageParser.ParsedSource? = nil, imageRendering: (MarkdownImageReference) -> ImageRendering = { _ in .marker }) -> RenderResult {
+        render(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages, parsed: parsed,
+               listWidths: [:], imageRendering: imageRendering)
+    }
+
+    func render(_ markdown: String, editingBlockRange: NSRange?, blockImages: Bool,
+                parsed: MarkdownImageParser.ParsedSource?, listWidths: [Int: CGFloat],
+                imageRendering: (MarkdownImageReference) -> ImageRendering) -> RenderResult {
         #if os(macOS)
         if let appearance {
             var result: RenderResult?
             appearance.performAsCurrentDrawingAppearance {
                 result = renderInCurrentAppearance(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages,
-                                                   parsed: parsed, imageRendering: imageRendering)
+                                                   parsed: parsed, listWidths: listWidths, imageRendering: imageRendering)
             }
             return result!
         }
         #endif
         return renderInCurrentAppearance(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages,
-                                         parsed: parsed, imageRendering: imageRendering)
+                                         parsed: parsed, listWidths: listWidths, imageRendering: imageRendering)
     }
 
     private func renderInCurrentAppearance(_ markdown: String, editingBlockRange: NSRange?, blockImages: Bool,
-                                           parsed: MarkdownImageParser.ParsedSource?,
+                                           parsed: MarkdownImageParser.ParsedSource?, listWidths: [Int: CGFloat],
                                            imageRendering: (MarkdownImageReference) -> ImageRendering) -> RenderResult {
         let nsMarkdown = markdown as NSString
 
@@ -876,9 +892,11 @@ nonisolated public final class MarkdownRenderer {
             }
         }
 
+        var wideMarkers: [Int: WideMarker] = [:]
         #if os(macOS)
         edits.append(contentsOf: RenderedListLayout.edits(tokens: result.adjustedTokens, in: output,
-            editingRange: renderedEditingRange, bodyFont: bodyFont, checkboxSize: checkboxImageSize))
+            editingRange: renderedEditingRange, bodyFont: bodyFont, checkboxSize: checkboxImageSize,
+            listWidths: listWidths, record: { wideMarkers = $0 }))
         #endif
         var footnoteOccurrences: [String: Int] = [:]
         for marker in footnotes?.markers ?? [] {
@@ -985,7 +1003,7 @@ nonisolated public final class MarkdownRenderer {
             }
         }
 
-        return RenderResult(
+        var renderedResult = RenderResult(
             attributedString: rendered,
             codeBlockRanges: codeBlockRanges,
             blockquoteBars: mergedBlockquoteBars,
@@ -1014,6 +1032,8 @@ nonisolated public final class MarkdownRenderer {
             frontmatterRuleRanges: frontmatterRuleRanges,
             frontmatterTagRanges: frontmatterTagRanges
         )
+        renderedResult.wideMarkers = wideMarkers
+        return renderedResult
     }
 
 
