@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import QuartzCore
 import SwiftUI
 import XCTest
 @testable import TorreyEditor
@@ -398,6 +399,149 @@ import XCTest
             XCTAssertTrue(harness.controller.text.hasSuffix("x"))
             try assertVisible(harness)
         }
+    }
+
+    func testReturnAtLastBulletKeepsVisibleTextPainted() throws {
+        // Many short paragraphs make the document tall even below the
+        // character threshold for viewport anchoring.
+        let source = String(repeating: "short line text\n", count: 3_200)
+            + String(repeating: "- d\n", count: 20) + "- d"
+        let harness = try makeEditor(.render, source: "Start", toolbar: true)
+        defer { harness.close() }
+        let controller = harness.controller
+        controller.showSyntaxForActiveBlock = false
+        controller.recognizesFootnotes = true
+        controller.frontmatterPresentation = .collapsed
+        controller.fontSize = 14
+        controller.lineSpacing = 1
+        controller.paragraphSpacing = 6
+        controller.text = source
+        harness.window.appearance = NSAppearance(named: .aqua)
+        harness.window.setContentSize(NSSize(width: 585, height: 718))
+        harness.window.makeKeyAndOrderFront(nil)
+        harness.window.makeFirstResponder(harness.text)
+        try settle(harness)
+        harness.text.moveToEndOfDocument(nil)
+        harness.text.scrollRangeToVisible(harness.text.selectedRange())
+        try settle(harness)
+
+        // The caret can recover while every line above it stays blank. Sample
+        // the displayed layer away from the caret, toolbar and scroll bars.
+        // Asking the view to draw a new snapshot can mask the missing frame.
+        func assertPainted(file: StaticString = #filePath, line: UInt = #line) throws {
+            controller.view.layoutSubtreeIfNeeded()
+            harness.window.displayIfNeeded()
+            CATransaction.flush()
+            let clip = harness.scroll.contentView
+            let layer = try XCTUnwrap(clip.layer, file: file, line: line)
+            let width = 160, height = 200
+            var pixels = [UInt8](repeating: 255, count: width * height * 4)
+            try pixels.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.translateBy(x: -clip.bounds.minX, y: -clip.bounds.midY + CGFloat(height) / 2)
+                layer.render(in: context)
+            }
+            XCTAssertTrue(pixels.contains { $0 < 150 }, "Blank editor above the caret", file: file, line: line)
+            try assertVisible(harness, file: file, line: line)
+        }
+
+        try assertPainted()
+        for _ in 0..<3 {
+            harness.text.insertNewline(nil)
+            try assertPainted()
+            try settle(harness)
+            try assertPainted()
+            harness.type("d")
+            try assertPainted()
+            try settle(harness)
+        }
+        XCTAssertEqual(controller.text, source + String(repeating: "\n- d", count: 3))
+
+        // Leave the list and type into a new code block. Its first character
+        // can shorten the last line while AppKit's scroll correction is blocked.
+        harness.text.insertNewline(nil)
+        harness.text.insertNewline(nil)
+        for _ in 0..<3 { harness.type("`") }
+        harness.type("a")
+        try assertPainted()
+        XCTAssertTrue(controller.text.hasSuffix("\n```\na\n```"))
+        XCTAssertLessThanOrEqual(harness.scroll.contentView.bounds.maxY - harness.scroll.contentInsets.bottom,
+                                 harness.text.frame.height + 0.5)
+    }
+
+    func testRenderBurstKeepsCaretVisibleInsideAndBelowInsertedCodeBlock() throws {
+        let source = LargeMarkdownFixture.document(targetLength: 32_000) + "\n\nLast paragraph\n\n"
+        let harness = try makeEditor(.render, source: source, toolbar: true)
+        defer { harness.close() }
+        let controller = harness.controller
+        controller.showSyntaxForActiveBlock = false
+        controller.recognizesFootnotes = true
+        controller.frontmatterPresentation = .collapsed
+        harness.window.setContentSize(NSSize(width: 680, height: 360))
+        try settle(harness)
+        controller.goToSourceLocation(source.utf16.count)
+        try settle(harness)
+        try assertVisible(harness)
+
+        // Check every edit before the main queue can run a deferred scroll.
+        // Both the closing fence and the newline left by Format > Code Block
+        // put the caret short of the end of the displayed text.
+        controller.insertCodeBlock()
+        try assertVisible(harness)
+        let code = String(repeating: "x = 1\n", count: 6)
+        let prose = "First line\nSecond line\nKeep typing"
+        for key in code + "\n" + prose {
+            if key == "\n" {
+                harness.text.insertNewline(nil)
+            } else {
+                harness.type(String(key))
+            }
+            controller.view.layoutSubtreeIfNeeded()
+            try assertVisible(harness)
+        }
+        let expected = source + "```\n" + code + "\n```\n" + prose + "\n"
+        XCTAssertEqual(controller.text, expected)
+        XCTAssertEqual(controller.sourceInsertionLocation, expected.utf16.count - 1)
+        try settle(harness)
+        try assertVisible(harness)
+    }
+
+    func testRenderBurstKeepsLastLineVisibleBeforeDeferredScroll() throws {
+        let source = LargeMarkdownFixture.document(targetLength: 98_000) + "\n\n### Ending\n"
+        let harness = try makeEditor(.render, source: source, toolbar: true)
+        defer { harness.close() }
+        let controller = harness.controller
+        let view = harness.text
+        controller.showSyntaxForActiveBlock = false
+        controller.recognizesFootnotes = true
+        controller.frontmatterPresentation = .collapsed
+        try settle(harness)
+        controller.goToSourceLocation(source.utf16.count)
+        try settle(harness)
+        try assertVisible(harness)
+
+        // The empty line after the heading needs a Render pass on the first
+        // key. Further keys can wrap the prose before the main queue drains.
+        let burst = String(repeating: "asdkfj", count: 24)
+        let renders = controller.renderCount
+        for (index, key) in burst.enumerated() {
+            harness.type(String(key))
+            if index == 0 {
+                XCTAssertTrue(view.suppressScrollToVisible)
+                XCTAssertNotNil(controller.proseTail)
+            }
+            if index % 12 == 11 {
+                controller.view.layoutSubtreeIfNeeded()
+                try assertVisible(harness)
+            }
+        }
+        XCTAssertEqual(controller.renderCount, renders + 1)
+        XCTAssertEqual(controller.text, source + burst)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: try XCTUnwrap(view.textStorage).length, length: 0))
+        try settle(harness)
+        try assertVisible(harness)
     }
 
     func testBurstFollowsFinalCaretAndViewportRemainsStable() throws {

@@ -78,9 +78,9 @@ extension MacEditorTextView {
     /// clamp or re-adjust the position through NSClipView.constrainBoundsRect,
     /// bypassing the adjustScroll override entirely.
     ///
-    /// When `anchorsViewport` (documents of `viewportAnchoringThreshold` code
-    /// units or more), the viewport is kept by its first visible layout
-    /// fragment instead (see `restoreViewport`): laying out the whole document
+    /// For large documents and mapped changes near the bottom of a scrolled
+    /// document, keep the first visible layout fragment in place (see
+    /// `restoreViewport`). Laying out the whole document
     /// costs ~0.9 s at 2 MB, and keeps every text element cached, so every
     /// later edit pays TextKit to shift the elements after it. `mapping`
     /// finds that fragment's text again when the block changes the text in
@@ -95,7 +95,7 @@ extension MacEditorTextView {
             block()
             return
         }
-        let anchors = anchorsViewport
+        let anchors = anchorsViewport || (mapping != nil && viewportIncludesDocumentEnd)
         // An enclosing call keeps the viewport across the whole change.
         if anchors && anchoringDepth > 0 {
             block()
@@ -247,6 +247,18 @@ extension MacEditorTextView {
     var anchorsViewport: Bool {
         !legacyFullLayout && (textStorage?.length ?? 0) >= viewportAnchoringThreshold
             && (enclosingScrollView?.documentView.map { isDescendant(of: $0) } ?? false)
+    }
+
+    /// Even below the character threshold, a document with many short lines
+    /// can be very tall. Forcing full layout while editing its last screen
+    /// can leave the clip view beyond TextKit's next height estimate, with
+    /// a blinking caret but no text drawn. Check the pre-edit viewport range
+    /// because the frame height itself may still be an estimate.
+    private var viewportIncludesDocumentEnd: Bool {
+        guard !legacyFullLayout, let scroll = scrollViewShowingSelf,
+              scroll.contentView.bounds.minY > 0, let layout = textLayoutManager,
+              let viewport = layout.textViewportLayoutController.viewportRange else { return false }
+        return viewport.endLocation.compare(layout.documentRange.endLocation) == .orderedSame
     }
 
     /// How a viewport anchor's offset in the text shown before a change maps

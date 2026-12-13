@@ -383,7 +383,10 @@ extension MacEditorViewController {
         let fence = parts[opening.count]
         let contentStart = leading + fence.body.utf16.count + fence.ending.utf16.count
         let selection = NSRange(location: selected.location + contentStart, length: selected.length)
-        applyFormattingChange(change, selection: selection, name: "Insert Code Block")
+        if applyFormattingChange(change, selection: selection, name: "Insert Code Block"),
+           mode == .render, selection.length == 0 {
+            scrollCaretIntoViewAfterEdit(followImmediately: true)
+        }
     }
 
     // MARK: - List Auto-Continuation Helpers
@@ -636,9 +639,17 @@ extension MacEditorViewController {
         refreshFindAfterSourceChange()
     }
 
-    /// Follow each completed source edit once, after any styling suppression ends.
-    func scrollCaretIntoViewAfterEdit() {
+    /// Follow each completed source edit, normally after styling suppression ends.
+    func scrollCaretIntoViewAfterEdit(followImmediately: Bool = false) {
         guard let textView else { return }
+        // A Render pass can replace an estimated document height with its
+        // measured height, leaving the old scroll origin many screens above
+        // the caret. A burst can supersede every queued follow before it runs.
+        // Keep typing visible now and recheck after AppKit's compensating scrolls.
+        if followImmediately, textView.suppressScrollToVisible,
+           DebugSettings.shared.customScrollRangeToVisible, textView.selectedRange().length == 0 {
+            textView.revealInsertionPoint(in: textView.selectedRange())
+        }
         // Keep the existing deferred row follow in Lists mode.
         guard textView.suppressScrollToVisible || mode == .lists else {
             textView.scrollRangeToVisible(textView.selectedRange())

@@ -297,6 +297,7 @@ extension MacEditorViewController: NSTextViewDelegate {
                 source = source.replacingUTF16Range(editRange, with: editReplacement)
             }
             let sourceCursorPos = cursorOverride ?? (editRange.location + (editReplacement as NSString).length)
+            let followImmediately = mode == .render && self.textView.hasVisibleInsertionPoint
             if mode == .lists {
                 // `applyFormattingSource`'s Lists path, with the edit itself, so
                 // one row can take it without comparing whole sources.
@@ -317,7 +318,7 @@ extension MacEditorViewController: NSTextViewDelegate {
             }
             // All modes apply source snapshots and return false here, bypassing
             // AppKit's edit follow. Highlight/Render may still suppress scrolling.
-            scrollCaretIntoViewAfterEdit()
+            scrollCaretIntoViewAfterEdit(followImmediately: followImmediately)
             return false
         }
 

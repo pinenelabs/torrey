@@ -159,9 +159,8 @@ public class MacEditorTextView: NSTextView {
     var pendingLiveResizeScrollAnchor: ScrollAnchor?
     var scrollPreservationDepth = 0
 
-    /// Documents at least this long (UTF-16 code units) keep their viewport by
-    /// an anchor fragment in `performWithoutScrolling`; shorter ones lay out
-    /// the whole document, as they always have.
+    /// Documents at least this long (UTF-16 code units) use a viewport anchor
+    /// throughout. Shorter documents also anchor mapped edits on the last screen.
     var viewportAnchoringThreshold = 100_000
     var anchoringDepth = 0
 
@@ -905,14 +904,35 @@ public class MacEditorTextView: NSTextView {
             return
         }
 
+        revealInsertionPoint(in: range)
+    }
+
+    /// Read before a Render edit changes the document height. The last editable
+    /// line can precede a closing fence, a trailing newline or more text.
+    var hasVisibleInsertionPoint: Bool {
+        let selection = selectedRange()
+        guard selection.length == 0, let scrollView = scrollViewShowingSelf,
+              let line = insertionRect(at: selection.location) else { return false }
+        let clip = scrollView.contentView
+        let caret = convert(line, to: clip)
+        let insets = scrollView.contentInsets
+        return caret.maxY > clip.bounds.minY + insets.top && caret.minY < clip.bounds.maxY - insets.bottom
+    }
+
+    /// An explicit edit can follow the caret while AppKit's automatic scrolls
+    /// are still suppressed during a restyle.
+    func revealInsertionPoint(in range: NSRange) {
         guard let scrollView = enclosingScrollView else { return }
 
-        // Let AppKit resolve an offscreen viewport anchor before applying our
-        // padding. Each measurement lays out only the insertion segment.
+        // Lay out the target paragraph first to keep an interior caret stable.
+        // At the end, viewport layout can revise the estimated height of all
+        // the preceding text, so measure the insertion point only afterwards.
+        let atEnd = range.length == 0 && range.location == textStorage?.length
         for pass in 0..<2 {
-            guard let lineRect = insertionRect(at: range.location) else { return }
+            let interiorRect = atEnd ? nil : insertionRect(at: range.location)
             needsLayout = true
             layoutSubtreeIfNeeded()
+            guard let lineRect = interiorRect ?? insertionRect(at: range.location) else { return }
             let clipBounds = scrollView.contentView.bounds
             let insets = scrollView.contentInsets
             let documentBounds = convert(bounds, to: scrollView.contentView)
@@ -933,8 +953,14 @@ public class MacEditorTextView: NSTextView {
             let visibleRect = NSRect(x: clipBounds.minX, y: clipBounds.minY + insets.top,
                                      width: clipBounds.width,
                                      height: max(0, clipBounds.height - insets.top - insets.bottom))
-            if rect.minY >= visibleRect.minY && rect.maxY <= visibleRect.maxY { return }
-            if pass == 0 && range.location != 0 {
+            let minY = -insets.top
+            let maxY = max(minY, frame.height - clipBounds.height + insets.bottom)
+            if rect.minY >= visibleRect.minY && rect.maxY <= visibleRect.maxY {
+                // A Render edit can shorten the last block. While adjustScroll
+                // is suppressed the caret can fit but the clip still extends
+                // past the new bottom. Let the clamp below bring it back.
+                guard suppressScrollToVisible, clipBounds.minY > maxY + 0.5 else { return }
+            } else if pass == 0 && range.location != 0 {
                 super.scrollRangeToVisible(range)
                 textLayoutManager?.textViewportLayoutController.layoutViewport()
                 continue
@@ -945,8 +971,6 @@ public class MacEditorTextView: NSTextView {
             } else if rect.minY < visibleRect.minY {
                 newOrigin.y = rect.minY - insets.top
             }
-            let minY = -insets.top
-            let maxY = max(minY, frame.height - clipBounds.height + insets.bottom)
             newOrigin.y = min(max(minY, newOrigin.y), maxY)
             scrollView.contentView.scroll(to: newOrigin)
             scrollView.reflectScrolledClipView(scrollView.contentView)
