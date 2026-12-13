@@ -283,7 +283,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     }
     private var animatesNextFrontmatterChange = true
 
-    /// Presentation of a recognized metadata header in MD Render.
+    /// Presentation of a recognized metadata header in Render mode.
     public var frontmatterPresentation: FrontmatterPresentation = .source {
         willSet {
             guard newValue != frontmatterPresentation, mode == .render, isViewLoaded else { return }

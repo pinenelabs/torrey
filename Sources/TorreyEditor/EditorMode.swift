@@ -20,9 +20,9 @@ public enum EditorMode: String, CaseIterable, Identifiable, Codable, Sendable {
         case .text:
             return "Plain Text"
         case .highlight:
-            return "MD Highlight"
+            return "Highlight"
         case .render:
-            return "MD Render"
+            return "Render"
         }
     }
 
