@@ -303,6 +303,20 @@ import XCTest
         XCTAssertTrue(model.assertMatchesFull(self, "overlap fallback"))
     }
 
+    func testRevealingTheWidestListMarkersRecomputesOtherParagraphs() {
+        let source = "1. one\n2. two\n\n- [x] done\n- [ ] todo"
+        for raw in [true, false] {
+            var model = RenderSpliceModel(source, settings: RenderSettings(showsRawBlock: raw), caret: 21)
+            XCTAssertTrue(model.edit(NSRange(location: 21, length: 0), "!"))
+            XCTAssertTrue(model.assertMatchesFull(self, "task edit"))
+            if raw {
+                XCTAssertEqual(model.moveCaret(to: 0), false)
+                XCTAssertEqual(model.declines[.windowRender], 1)
+                XCTAssertTrue(model.assertMatchesFull(self, "numbered list revealed"))
+            }
+        }
+    }
+
     func testOrdinaryEditsAndMovesSplice() {
         let cases: [(String, Int, Int, String)] = [
             ("# Title\n\nPara one\nmore\n\n- item", 12, 0, "x"),
@@ -313,7 +327,8 @@ import XCTest
             ("> quote **bold**\n> more\n\nNext", 10, 1, ""),
             ("> a\n>\n> > b\n\nNext", 10, 0, "c"),
             ("| a | b |\n|---|---|\n| 1 | 2 |\n\nText", 23, 0, "9"),
-            ("1. one\n2. two\n\n- [x] done\n- [ ] todo", 21, 0, "!"),
+            // A wider marker outside both windows keeps the shared column fixed.
+            ("1. one\n2. two\n\n- [x] done\n- [ ] todo\n\n100. Wider", 21, 0, "!"),
             ("Line\\\nnext\n\nTwo  \nbreak", 8, 0, "x"),
             ("Para\n\n- [ ] task one\n- [x] task two\n\nEnd", 14, 0, "s"),
         ]
