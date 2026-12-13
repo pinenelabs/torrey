@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "TorreySyntax", targets: ["TorreySyntax"])
     ],
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0")
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", .upToNextMinor(from: "0.9.0"))
     ],
     targets: [
         .target(name: "TorreySyntax", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),

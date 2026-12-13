@@ -38,7 +38,7 @@ Then add the products you need to your target:
 .product(name: "TorreyEditor", package: "torrey"),
 ```
 
-Torrey depends on [swift-markdown](https://github.com/swiftlang/swift-markdown), pinned to exactly `0.9.0`. The image-position repair in `TorreySyntax` is tested against that version's parser output, so the pin is deliberate.
+Torrey depends on [swift-markdown](https://github.com/swiftlang/swift-markdown), held to the `0.9` series (`.upToNextMinor(from: "0.9.0")`). The image-position repair in `TorreySyntax` is tested against the parser output of `0.9.0`, so a new minor version is taken deliberately.
 
 ## Quick start
 

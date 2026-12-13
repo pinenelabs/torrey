@@ -18,9 +18,9 @@ The editor holds one Markdown `String`; every mode is a presentation computed fr
 
 Styling uses `HighlightTokenizer`, a single-pass set of regular expressions that produces UTF-16 token ranges. swift-markdown is used in `TorreySyntax` only where exact CommonMark structure matters: image references, link spans and destinations, code and HTML literal ranges (so the tokenizer never styles inside them), and first-line titles. The tokenizer is fast, predictable and easy to splice incrementally; a full AST pass on every keystroke is not. The accepted cost is that emphasis, escapes and nesting are approximations of CommonMark rather than exact.
 
-## swift-markdown is pinned to an exact version
+## swift-markdown is held to one minor version
 
-The manifest uses `exact: "0.9.0"`. Image source ranges are repaired from the parser's output, and the regression fixtures that guard that repair were written against this version's behaviour. A minor parser change could silently move or drop ranges, so upgrades are made deliberately with the fixtures re-run. Hosts cannot resolve a different swift-markdown version alongside Torrey.
+The manifest uses `.upToNextMinor(from: "0.9.0")`. Image source ranges are repaired from the parser's output, and the regression fixtures that guard that repair were written against the behaviour of `0.9.0`. A minor parser change could silently move or drop ranges, so a move to a new minor version is made deliberately with the fixtures re-run. Patch releases are allowed so that a host which also uses swift-markdown can resolve one version alongside Torrey. The tracked `Package.resolved` keeps Torrey's own test runs on `0.9.0`.
 
 ## Ambiguous image positions are dropped, not guessed
 
