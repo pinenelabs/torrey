@@ -38,7 +38,7 @@ Then add the products you need to your target:
 .product(name: "TorreyEditor", package: "torrey"),
 ```
 
-Torrey depends on [swift-markdown](https://github.com/swiftlang/swift-markdown), held to the `0.9` series (`.upToNextMinor(from: "0.9.0")`). The image-position repair in `TorreySyntax` is tested against the parser output of `0.9.0`, so a new minor version is taken deliberately.
+Torrey requires `0.9.x` of both [swift-markdown](https://github.com/swiftlang/swift-markdown) and its C parser, [swift-cmark](https://github.com/swiftlang/swift-cmark). Hosts can use compatible patch releases. Torrey tests image source ranges with both packages at `0.9.0`.
 
 ## Quick start
 
@@ -185,7 +185,7 @@ The suite uses both XCTest and Swift Testing. Performance, memory and exhaustive
 
 ## Acknowledgements
 
-- [swift-markdown](https://github.com/swiftlang/swift-markdown) provides the CommonMark and GFM parsing used by `TorreySyntax`.
+- [swift-markdown](https://github.com/swiftlang/swift-markdown) and [swift-cmark](https://github.com/swiftlang/swift-cmark) provide the CommonMark and GFM parsing used by `TorreySyntax`.
 - The Preview theme's values follow the DocC theme from MarkdownUI (MIT).
 
 ## Support

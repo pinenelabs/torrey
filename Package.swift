@@ -10,10 +10,15 @@ let package = Package(
         .library(name: "TorreySyntax", targets: ["TorreySyntax"])
     ],
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-markdown.git", .upToNextMinor(from: "0.9.0"))
+        .package(url: "https://github.com/swiftlang/swift-markdown.git", .upToNextMinor(from: "0.9.0")),
+        .package(url: "https://github.com/swiftlang/swift-cmark.git", .upToNextMinor(from: "0.9.0"))
     ],
     targets: [
-        .target(name: "TorreySyntax", dependencies: [.product(name: "Markdown", package: "swift-markdown")]),
+        .target(name: "TorreySyntax", dependencies: [
+            .product(name: "Markdown", package: "swift-markdown"),
+            // Keep the parser version constraint in the dependency graph when a host resolves Torrey.
+            .product(name: "cmark-gfm", package: "swift-cmark")
+        ]),
         .target(name: "Torrey", dependencies: ["TorreySyntax"]),
         .target(name: "TorreyEditor", dependencies: ["Torrey"]),
         .testTarget(name: "TorreyEditorTests", dependencies: ["TorreyEditor"]),
