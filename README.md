@@ -160,7 +160,7 @@ func renderWithPhotoSlots(_ source: String) -> MarkdownRenderer.RenderResult {
 
 `FontFamily` names typefaces: `sfMono`, `sf`, `spotMono`, `foundersGrotesque`, `avenirNext`, `vulfMonoCode`, `allo`, `katagamiSans`, `katagamiRound`, `katagamiText`, `katagamiSerif`, `katagamiMono` and `ioskeleyMono`. `FontFamily.settingsChoices` is the shorter list the preferences view offers by default. **The package ships no font files.** `font(ofSize:weight:)` looks each family up by PostScript name; a family that is not installed or registered falls back to a system font of the same size and weight (monospaced for monospaced families). A host that wants a commercial face registers its own licensed files with Core Text before rendering. Rendering never requires any font registration.
 
-Note that `MarkdownRenderer`, `HighlightStyler` and `MacEditorViewController` default to `.vulfMonoCode`, which resolves to the system monospaced font unless you register that face. Set `fontFamily`, or apply `EditorSettings`, to choose explicitly.
+`MarkdownRenderer`, `HighlightStyler` and `MacEditorViewController` default to `.sfMono`. Set `fontFamily`, or apply `EditorSettings`, to choose another family.
 
 ## Parser scope and limits
 

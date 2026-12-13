@@ -800,7 +800,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     }
 
     /// Font family
-    public var fontFamily: FontFamily = .vulfMonoCode {
+    public var fontFamily: FontFamily = .sfMono {
         didSet {
             guard fontFamily != oldValue else { return }
             styler.fontFamily = fontFamily

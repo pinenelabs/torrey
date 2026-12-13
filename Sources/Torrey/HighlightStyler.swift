@@ -43,7 +43,7 @@ nonisolated public final class HighlightStyler {
     public var baseFontSize: CGFloat = 16
 
     /// Font family.
-    public var fontFamily: FontFamily = .vulfMonoCode
+    public var fontFamily: FontFamily = .sfMono
 
     /// Monospace font family used for frontmatter (and proportional-body code),
     /// or `nil` to derive from `fontFamily` / `.sfMono`.
