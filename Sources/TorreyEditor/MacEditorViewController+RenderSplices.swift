@@ -65,6 +65,8 @@ extension MacEditorViewController {
         let headerSizes: Bool
         let flowParagraphs: Bool
         let recognizesFrontmatter: Bool
+        let frontmatterPresentation: FrontmatterPresentation
+        let recognizesFootnotes: Bool
         let paragraphSpacing: CGFloat
         let collapseSpacing: Bool
         let monospace: FontFamily?
@@ -79,6 +81,7 @@ extension MacEditorViewController {
         RenderStylingKey(fontSize: renderer.baseFontSize, fontFamily: renderer.fontFamily, theme: markdownTheme,
                          lineSpacing: renderer.lineSpacing, headerSpacing: renderer.headerSpacing, headerSizes: renderer.headerSizes,
                          flowParagraphs: renderer.flowParagraphs, recognizesFrontmatter: renderer.recognizesFrontmatter,
+                         frontmatterPresentation: frontmatterPresentation, recognizesFootnotes: recognizesFootnotes,
                          paragraphSpacing: renderer.paragraphSpacing, collapseSpacing: renderer.collapseHeaderSpacingAfterBlankLine,
                          monospace: renderer.monospaceFontFamily, wikiLinks: renderer.recognizesWikiLinks,
                          embeds: renderer.recognizesObsidianEmbeds, imagesEnabled: imagesEnabled, appearance: currentRenderAppearance.name)
@@ -130,7 +133,7 @@ extension MacEditorViewController {
         textView.cancelPhotoInteraction()
         guard renderSplicesEnabled, !legacyFullPaths, mode == .render, renderPresentation != nil,
               headingReveal == nil, findRevealBlockRange == nil, !tableExpansionIsStale(),
-              !compactsImages, frontmatterPresentation == .source, !recognizesFootnotes, linkResolver == nil else {
+              !compactsImages, linkResolver == nil else {
             reRender(source: source, notifyChange: notifyChange)
             return
         }
@@ -144,6 +147,7 @@ extension MacEditorViewController {
         // A resize that left existing grids intact may still affect a new cell.
         renderer.availableTableWidth = availableTableWidth
         let rawBlock = showSyntaxForActiveBlock ? activeEditingBlockRange : nil
+        renderer.expandedTableRanges = expandedTableRanges(rawBlock: rawBlock)
         var edit: (range: NSRange, replacement: String)?
         switch change {
         case .edit(let range, let replacement):
@@ -235,11 +239,20 @@ extension MacEditorViewController {
         let wasBatchEditing = isBatchEditing
         isBatchEditing = true
         caretReportDeferrals += 1
+        if splice.editsCodeBlock {
+            syncTrailingCodeBlockTypingAttributes(panels: renderPresentation!.codeBlockPanels, length: renderPresentation!.displayLength)
+        }
         storage.beginEditing()
         for (index, edit) in splice.storageEdits.enumerated() {
             var range = edit.range
             if index == 0, let composed { range.length += composed.replacementLength - composed.display.length }
-            MacListsRenderer.replace(range, of: storage, with: edit.replacement)
+            // A window can include many lines above the caret. Preserve
+            // TextKit's measured heights for every unchanged paragraph.
+            let old = storage.attributedSubstring(from: range)
+            if let delta = AttributedStringDelta(from: old, to: edit.replacement) {
+                let changed = NSRange(location: range.location + delta.range.location, length: delta.range.length)
+                MacListsRenderer.replace(changed, of: storage, with: edit.replacement.attributedSubstring(from: delta.replacement))
+            }
         }
         storage.endEditing()
         caretReportDeferrals -= 1
@@ -247,7 +260,7 @@ extension MacEditorViewController {
         lastRenderSpliceStorageDuration = ContinuousClock.now - start
         renderPresentationRevision = textView.storageEditRevision
         for edit in splice.storageEdits { recordRenderedTextEdit(edit.range, replacement: edit.replacement.string) }
-        adoptRenderPresentationState()
+        adoptRenderPresentationState(changedCode: splice.editsCodeBlock)
         // TextKit shifts every text element it cached after an edit: once that is slow, purge them when changes stop.
         if storage.length >= highlightProvisionalThreshold,
            elementCachePurgeTask != nil || lastRenderSpliceStorageDuration > elementCachePurgeTrigger {
@@ -258,22 +271,15 @@ extension MacEditorViewController {
 
     /// Sets, from the presentation, what a full render sets from its result:
     /// decorations, photos, the raw block's bookkeeping.
-    private func adoptRenderPresentationState() {
+    private func adoptRenderPresentationState(changedCode: Bool) {
         guard let presentation = renderPresentation else { return }
-        if textView.codeBlockRanges != presentation.codeBlockRanges {
-            let ranges = presentation.codeBlockRanges
-            textView.codeBlockPanels = zip(ranges, textView.codeBlockPanels).map {
-                CodeBlockPanel(range: $0, endsWithEmptyLine: $1.endsWithEmptyLine)
-            }
-            // No window holds a code block: the same blocks and texts, moved.
-            let blocks = textView.codeCopyBlocks
-            if blocks.count == ranges.count {
-                textView.codeCopyBlocks = zip(ranges, blocks).map { CodeCopyBlock(range: $0, text: $1.text) }
+        let panels = presentation.codeBlockPanels
+        if changedCode || textView.codeBlockPanels != panels {
+            textView.codeBlockPanels = panels
+            if !changedCode, let blocks = CodeBlockCopyText.repositioning(textView.codeCopyBlocks, to: panels) {
+                textView.codeCopyBlocks = blocks
             } else if let storage = textView.textStorage {
-                let display = storage.string as NSString
-                textView.codeCopyBlocks = ranges.map {
-                    CodeCopyBlock(range: $0, text: CodeBlockCopyText.extract(from: display.substring(with: $0), range: NSRange(location: 0, length: $0.length)))
-                }
+                textView.codeCopyBlocks = CodeBlockCopyText.blocks(from: storage.string, codeBlockRanges: presentation.codeBlockRanges)
             }
         }
         let bars = presentation.blockquoteBars

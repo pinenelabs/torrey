@@ -44,7 +44,7 @@ nonisolated package enum RenderSpliceDecline: Error, Hashable {
 /// outside its windows, they throw why (`RenderSpliceDecline`) and leave the
 /// state untouched; the caller then renders in full and builds a new one.
 ///
-/// Exact splices exclude code blocks, frontmatter, images and windows involved
+/// Exact splices exclude changes to fences, frontmatter, images and windows involved
 /// in font fallback (`fontFallback`: the full render's font fix is not local).
 nonisolated package struct RenderPresentation: Sendable {
     package typealias ImageRendering = MarkdownRenderer.ImageRendering
@@ -75,6 +75,8 @@ nonisolated package struct RenderPresentation: Sendable {
         package let sourceDelta: Int
         /// The storage edit whose window holds the source edit, if any.
         package var editIndex: Int? = 0
+        /// Copy text can change without moving either edge of its panel.
+        package var editsCodeBlock = false
     }
 
     /// The source the state describes.
@@ -86,8 +88,8 @@ nonisolated package struct RenderPresentation: Sendable {
     package private(set) var displayLength: Int
     /// `RenderResult.taskItems`, in location order.
     package private(set) var taskItems: [MarkdownRenderer.TaskItem]
-    /// `RenderResult.codeBlockRanges`, in location order.
-    package private(set) var codeBlockRanges: [NSRange]
+    package private(set) var codeBlockPanels: [CodeBlockPanel]
+    package var codeBlockRanges: [NSRange] { codeBlockPanels.map(\.range) }
     /// Blockquote bar ranges per nesting level (index 0 is level 1), each in
     /// location order. Trailing levels may be empty.
     package private(set) var barsByLevel: [[NSRange]]
@@ -157,7 +159,7 @@ nonisolated package struct RenderPresentation: Sendable {
         map = result.positionMap
         displayLength = result.attributedString.length
         taskItems = result.taskItems
-        codeBlockRanges = result.codeBlockRanges
+        codeBlockPanels = result.codeBlockPanels
         var levels: [[NSRange]] = []
         for bar in result.blockquoteBars where bar.nestingLevel >= 1 {
             while levels.count < bar.nestingLevel { levels.append([]) }
@@ -173,19 +175,36 @@ nonisolated package struct RenderPresentation: Sendable {
 
         let tiles = Self.tiles(in: ns, range: whole)
         let map = result.positionMap
-        let paired = result.renderedTokens.count == result.sourceTokens.count
-            && Self.pairsByIndex(result.sourceTokens, result.renderedTokens)
-        isAuthoritative = result.syntax != nil && paired && !result.tableLayouts.contains(where: { $0.isWrapped })
-            && !renderer.recognizesFootnotes && renderer.linkResolver == nil
+        // A wrapped table deliberately drops every token inside its one
+        // placeholder. checkMap keeps these ranges out of splice windows.
+        let wrapped = RangeSearchIndex(result.tableLayouts.filter(\.isWrapped).map(\.sourceRange))
+        let paired = Self.pairsByIndex(result.sourceTokens, result.renderedTokens, wrapped: wrapped)
+        isAuthoritative = result.syntax != nil && paired && renderer.linkResolver == nil
+            && !result.tableLayouts.contains(where: { !$0.isWrapped && !$0.isGrid && $0.requiredWidth != nil })
             && map.stageCount == (blockImages ? 2 : 1)
             && map.renderedPosition(fromSource: ns.length) == rendered.length
             && !Self.overlaps(map.edits(inStage: 0, indices: 0..<map.editCount(inStage: 0)))
             && Self.boundariesAgree(tiles, in: whole, source: ns, rendered: rendered, map: map)
             && !Self.splitsComposedCharacter(result.attributedString)
-        let foreign = paired
+        var foreign = paired
             ? (Self.foreignTiles(tokens: result.sourceTokens, rendered: result.renderedTokens, tiles: tiles, offset: 0,
                                  map: map, strict: false) ?? [])
             : []
+        // Numbering and links depend on distant definitions. Keep every
+        // candidate (even an incomplete or escaped one) out of local renders.
+        // A new candidate is caught in renderWindow before any state changes.
+        if renderer.recognizesFootnotes {
+            var start = 0
+            while start < ns.length {
+                let marker = ns.range(of: "[^", options: .literal, range: NSRange(location: start, length: ns.length - start))
+                guard marker.location != NSNotFound else { break }
+                foreign.append(marker)
+                start = NSMaxRange(marker)
+            }
+        }
+        if map.hiddenSourcePrefixLength > 0 {
+            foreign.append(NSRange(location: 0, length: map.hiddenSourcePrefixLength))
+        }
         let parsed = result.syntax ?? MarkdownImageParser.ParsedSource(source, literalRanges: [], blockLiteralRanges: [], references: [])
         facts = MarkdownSpliceFacts(source: source, tokens: result.sourceTokens, parsed: parsed, lineCrossings: result.lineCrossings,
                                     recognizesFrontmatter: renderer.recognizesFrontmatter, recognizesWikiLinks: renderer.recognizesWikiLinks,
@@ -241,7 +260,12 @@ nonisolated package struct RenderPresentation: Sendable {
         guard let (oldWindow, newWindow) = MarkdownSegments.windows(old: old, new: new, replacing: range, with: inserted.length) else {
             throw .syntax(.windowTooLarge)
         }
-        guard !facts.hazardIntersects(oldWindow) else { throw .syntax(.hazard) }
+        try checkTables(renderer, edit: range, delta: delta)
+        if facts.hazardIntersects(oldWindow) {
+            guard allowsLineStructureChanges, rawBlock == nil, newRawBlock == nil else { throw .syntax(.hazard) }
+            return try editFenceWindow(oldWindow, range: range, replacement: inserted, newSource: newSource,
+                                       renderer: renderer, imageRendering: imageRendering)
+        }
         do {
             try MarkdownSpliceRules.check(.init(old: old, new: new, range: range, replacement: inserted, oldWindow: oldWindow,
                                                 newWindow: newWindow, allowsLineStructureChanges: allowsLineStructureChanges),
@@ -325,6 +349,68 @@ nonisolated package struct RenderPresentation: Sendable {
         return Splice(storageEdits: edits, sourceDelta: delta)
     }
 
+    /// Re-parse a whole closed fence (including blank code lines) and any
+    /// plain text immediately below it. Leaving a block with Return starts
+    /// that text without a blank separator. Require unchanged delimiters,
+    /// one matching code token, parser literal and panel, and no other hazard.
+    private mutating func editFenceWindow(_ window: NSRange, range: NSRange, replacement: NSString, newSource: String,
+                                          renderer: MarkdownRenderer, imageRendering: (MarkdownImageReference) -> ImageRendering)
+        throws(RenderSpliceDecline) -> Splice {
+        let old = source as NSString, new = newSource as NSString
+        let delta = replacement.length - range.length
+        let index = MarkdownSpliceFacts.count(of: facts.blockLiterals) { $0.location <= range.location }
+        guard index > 0 else { throw .syntax(.hazard) }
+        let span = facts.blockLiterals[index - 1]
+        guard span.length <= MarkdownSegments.maximumWindowLength,
+              let block = FencedCodeBlock(token: old.substring(with: span) as NSString),
+              let close = block.closingLine, range.location >= span.location + block.content.location,
+              span.location == 0 || MarkdownSegments.hasBlankLine(before: span.location, in: old) else { throw .syntax(.hazard) }
+
+        let lines = old.lineRange(for: span)
+        let inside = NSMaxRange(range) < span.location + close.location
+        let below = range.location >= NSMaxRange(lines) && NSMaxRange(lines) > NSMaxRange(span)
+        guard inside || below else { throw .syntax(.hazard) }
+        let end = max(NSMaxRange(lines), NSMaxRange(window))
+        let hazard = MarkdownSpliceFacts.count(of: facts.hazards) { $0.location < lines.location }
+        let panelRange = map.renderedRange(fromSource: span)
+        guard hazard < facts.hazards.count, facts.hazards[hazard] == lines,
+              hazard + 1 == facts.hazards.count || facts.hazards[hazard + 1].location >= end,
+              end == old.length || MarkdownSegments.isBlank(MarkdownSegments.line(containing: end, in: old), in: old),
+              codeBlockPanels.contains(where: { $0.range == panelRange }) else { throw .syntax(.hazard) }
+        let start = span.location == 0 ? 0 : MarkdownSegments.line(containing: span.location - 1, in: old).start
+        let before = NSRange(location: start, length: end - start)
+        let after = NSRange(location: start, length: before.length + delta)
+        guard max(before.length, after.length) <= MarkdownSegments.maximumWindowLength else { throw .syntax(.windowTooLarge) }
+        if end > NSMaxRange(lines) {
+            // Do not remove any syntax or reference definitions in the
+            // following text. A non-prose suffix needs the general path.
+            let tail = NSRange(location: NSMaxRange(lines), length: end - NSMaxRange(lines))
+            guard old.rangeOfCharacter(from: Self.nonProse, options: [], range: tail).location == NSNotFound else {
+                throw .syntax(.hazard)
+            }
+        }
+        let fenceDelta = inside ? delta : 0
+        let shifted = NSRange(location: span.location, length: span.length + fenceDelta)
+        guard let next = FencedCodeBlock(token: new.substring(with: shifted) as NSString),
+              next.openingLine == block.openingLine, next.closingLine?.location == close.location + fenceDelta,
+              MarkdownSpliceFacts.count("]:", in: old, range: before) == 0,
+              MarkdownSpliceFacts.count("]:", in: new, range: after) == 0 else { throw .syntax(.hazard) }
+        do {
+            try MarkdownSpliceRules.check(.init(old: old, new: new, range: range, replacement: replacement,
+                                                oldWindow: before, newWindow: after, allowsLineStructureChanges: true), facts: facts)
+        } catch { throw .syntax(error) }
+        try checkMap(at: before)
+        try Self.checkWindowText(after, in: new)
+        let render = try renderWindow(after, in: new, raw: nil, literals: [], renderer: renderer,
+                                      imageRendering: imageRendering, fence: shifted)
+        try checkSharedLayout(at: before, render: render)
+        let edit = try commit(render, oldWindow: before, newSource: newSource, markerDelta: 0)
+        return Splice(storageEdits: [edit], sourceDelta: delta, editsCodeBlock: inside)
+    }
+
+    private static let nonProse = CharacterSet.alphanumerics.union(.whitespacesAndNewlines)
+        .union(CharacterSet(charactersIn: ",.?!'")).inverted
+
     /// Shows `newRawBlock` raw (nil: no block), re-rendering the old and new
     /// raw blocks' windows (one render when they share one). The source does
     /// not change.
@@ -335,6 +421,7 @@ nonisolated package struct RenderPresentation: Sendable {
         throws(RenderSpliceDecline) -> Splice {
         guard !isProvisional else { throw .provisional }
         guard isAuthoritative, fonts.match(renderer) else { throw .notAuthoritative }
+        try checkTables(renderer)
         guard newRawBlock != rawBlock else { return Splice(storageEdits: [], sourceDelta: 0) }
         let ns = source as NSString
         if let newRawBlock, newRawBlock.location < 0 || newRawBlock.length < 0 || NSMaxRange(newRawBlock) > ns.length {
@@ -383,6 +470,8 @@ nonisolated package struct RenderPresentation: Sendable {
         let tableLayouts: [MarkdownRenderer.TableLayout]
         /// Inline literals, in the new source.
         let literals: [NSRange]
+        let blocks: [NSRange]
+        let panels: [CodeBlockPanel]
         /// Hazards as a full build finds them in the window (whole lines, in the new source).
         let hazards: [NSRange]
     }
@@ -391,7 +480,11 @@ nonisolated package struct RenderPresentation: Sendable {
     /// inside the window) raw and `literals` (new-source coordinates, the
     /// window's exact inline literals), and checks it.
     private func renderWindow(_ window: NSRange, in new: NSString, raw: NSRange?, literals: [NSRange], renderer: MarkdownRenderer,
-                              imageRendering: (MarkdownImageReference) -> ImageRendering) throws(RenderSpliceDecline) -> WindowRender {
+                              imageRendering: (MarkdownImageReference) -> ImageRendering,
+                              fence: NSRange? = nil) throws(RenderSpliceDecline) -> WindowRender {
+        if renderer.recognizesFootnotes, new.range(of: "[^", options: .literal, range: window).location != NSNotFound {
+            throw .syntax(.hazardToken)
+        }
         // An indented paragraph after a blank line can belong to an earlier
         // list. Parsed alone it can become code, losing CommonMark's link
         // spans and truncating destinations containing nested parentheses.
@@ -409,8 +502,10 @@ nonisolated package struct RenderPresentation: Sendable {
         let text = new.substring(with: window)
         let local = text as NSString
         let shift = window.location
-        let parsed = MarkdownImageParser.ParsedSource(text, literalRanges: literals.map { NSRange(location: $0.location - shift, length: $0.length) },
-                                                      blockLiteralRanges: [], references: [])
+        let parsed = fence == nil
+            ? MarkdownImageParser.ParsedSource(text, literalRanges: literals.map { NSRange(location: $0.location - shift, length: $0.length) },
+                                               blockLiteralRanges: [], references: [])
+            : MarkdownImageParser.ParsedSource(text)
         let out = renderer.render(text, editingBlockRange: raw.map { NSRange(location: $0.location - shift, length: $0.length) },
                                   blockImages: blockImages, parsed: parsed, listWidths: wideMarkers.mapValues(\.width),
                                   imageRendering: imageRendering)
@@ -433,7 +528,14 @@ nonisolated package struct RenderPresentation: Sendable {
         do {
             try HighlightPresentation.checkWindowEnd(out.sourceTokens, out.lineCrossings, in: local, atSourceEnd: NSMaxRange(window) == new.length)
         } catch { throw .syntax(error) }
-        guard !out.sourceTokens.contains(where: { [.codeBlock, .frontmatter, .image].contains($0.kind) }) else { throw .syntax(.hazardToken) }
+        if let fence {
+            let localFence = NSRange(location: fence.location - shift, length: fence.length)
+            guard out.sourceTokens.count == 1, out.sourceTokens.codeBlockRanges == [localFence],
+                  out.codeBlockPanels.count == 1, parsed.literalRanges() == [localFence],
+                  parsed.literalRanges(includeInline: false) == [localFence] else { throw .syntax(.hazardToken) }
+        } else if out.sourceTokens.contains(where: { [.codeBlock, .frontmatter, .image].contains($0.kind) }) {
+            throw .syntax(.hazardToken)
+        }
         // Pairing by index, and no token stripping moved off the window: a
         // token dropped here although its source maps to rendered text may
         // land outside the window in the document.
@@ -470,13 +572,31 @@ nonisolated package struct RenderPresentation: Sendable {
         let hazards = MarkdownSpliceFacts.hazards(tokens: placed, lineCrossings: crossings, literals: [], references: [], in: new)
         return WindowRender(window: window, text: out.attributedString, wideMarkers: out.wideMarkers,
                             edits: edits.map { (sourceOffset: $0.sourceOffset + shift, sourceLength: $0.sourceLength, renderedLength: $0.renderedLength) },
-                            taskItems: tasks, barsByLevel: levels, links: out.links, headings: out.headingSourceStarts, tableLayouts: out.tableLayouts, literals: literals, hazards: hazards)
+                            taskItems: tasks, barsByLevel: levels, links: out.links, headings: out.headingSourceStarts, tableLayouts: out.tableLayouts,
+                            literals: literals, blocks: fence.map { [$0] } ?? [], panels: out.codeBlockPanels, hazards: hazards)
+    }
+
+    /// Width and selection belong to the new document. A wrapped grid
+    /// outside the window can move intact unless it now needs to expand.
+    private func checkTables(_ renderer: MarkdownRenderer, edit: NSRange? = nil, delta: Int = 0) throws(RenderSpliceDecline) {
+        for table in tableLayouts {
+            guard !table.changesLayout(atAvailableWidth: renderer.availableTableWidth) else { throw .windowRender }
+            guard table.isWrapped else { continue }
+            var range = table.sourceRange
+            if let edit, NSMaxRange(edit) <= range.location { range.location += delta }
+            if renderer.expandedTableRanges.contains(where: { MarkdownRenderer.expandedRange($0, reachesTable: range) }) {
+                throw .windowRender
+            }
+        }
     }
 
     /// Whether the stored map can take a window splice at `window` (current
     /// source coordinates): no strip crosses its edges, and no display break
     /// lies inside it.
     private func checkMap(at window: NSRange) throws(RenderSpliceDecline) {
+        if tableLayouts.contains(where: { $0.isWrapped && NSIntersectionRange(window, $0.sourceRange).length > 0 }) {
+            throw .windowRender
+        }
         let indices = map.editIndices(inStage: 0, sourceOffsets: window.location..<NSMaxRange(window))
         if indices.lowerBound > 0,
            let before = map.edits(inStage: 0, indices: (indices.lowerBound - 1)..<indices.lowerBound).first,
@@ -646,9 +766,7 @@ nonisolated package struct RenderPresentation: Sendable {
             wideMarkers[level] = .init(location: location, width: marker.width)
         }
         // Rendered decorations, by rendered location.
-        Self.splice(&codeBlockRanges, from: renderedStart, to: oldEnd, with: [], shifts: renderedDelta != 0, location: \.location) {
-            NSRange(location: $0.location + renderedDelta, length: $0.length)
-        }
+        spliceCodePanels(render.panels, from: renderedStart, to: oldEnd, delta: renderedDelta)
         spliceNavigation(render.links, headings: render.headings, replacing: oldWindow, at: renderedStart,
                          sourceDelta: delta, displayDelta: renderedDelta)
         Self.splice(&tableLayouts, from: renderedStart, to: oldEnd,
@@ -673,7 +791,7 @@ nonisolated package struct RenderPresentation: Sendable {
         }
 
         facts.splice(oldWindow: oldWindow, newWindow: newWindow, windowLiterals: render.literals, windowHazards: render.hazards,
-                     definitionMarkerDelta: markerDelta)
+                     definitionMarkerDelta: markerDelta, windowBlocks: render.blocks)
         source = newSource
         displayLength += renderedDelta
 
@@ -709,6 +827,16 @@ nonisolated package struct RenderPresentation: Sendable {
         }
     }
 
+    private mutating func spliceCodePanels(_ panels: [CodeBlockPanel], from start: Int, to end: Int, delta: Int) {
+        func moved(_ panel: CodeBlockPanel, by amount: Int) -> CodeBlockPanel {
+            var range = panel.range
+            range.location += amount
+            return CodeBlockPanel(range: range, endsWithEmptyLine: panel.endsWithEmptyLine)
+        }
+        Self.splice(&codeBlockPanels, from: start, to: end, with: panels.map { moved($0, by: start) },
+                    shifts: delta != 0, location: \.range.location) { moved($0, by: delta) }
+    }
+
     private mutating func spliceNavigation(_ replacements: [MarkdownRenderer.RenderedLink], headings: [Int: Int],
                                            replacing old: NSRange, at start: Int,
                                            sourceDelta: Int, displayDelta: Int) {
@@ -738,7 +866,7 @@ nonisolated package struct RenderPresentation: Sendable {
                                             isGrid: table.isGrid, columnAlignments: table.columnAlignments,
                                             columnRuleOffsets: table.columnRuleOffsets, tableWidth: table.tableWidth,
                                             requiredWidth: table.requiredWidth, rowVerticalPadding: table.rowVerticalPadding,
-                                            headerTint: table.headerTint, wrapped: table.wrapped)
+                                            headerTint: table.headerTint, wrapped: table.wrapped?.shiftingSource(by: source))
     }
 
     // MARK: - Raw blocks and windows
@@ -840,6 +968,9 @@ nonisolated package struct RenderPresentation: Sendable {
                                 includingEdges: Bool = false) -> Bool {
         func agrees(at location: Int) -> Bool {
             guard location >= range.location, location < NSMaxRange(range) else { return true }
+            // The hidden prefix has no displayed line breaks. Its entire
+            // source range is a hazard, so a splice can never re-render it.
+            if location < map.hiddenSourcePrefixLength { return true }
             let position = map.renderedPosition(fromSource: location)
             guard position >= 0, position < rendered.length else { return false }
             let original = source.character(at: location), shown = rendered.character(at: position)
@@ -888,6 +1019,10 @@ nonisolated package struct RenderPresentation: Sendable {
         var marked = IndexSet()
         for (token, rendered) in zip(tokens, rendered) {
             guard let rendered else { continue }
+            // A single fence can contain blank lines. Its own hazard already
+            // covers all those segments. Only a misplaced token needs to
+            // protect the surrounding paragraphs as well.
+            if token.kind == .codeBlock, rendered.range == map.renderedRange(fromSource: token.range) { continue }
             let owner = lastIndex(sourceStarts, atOrBefore: token.range.location)
             let lower = rendered.range.location, upper = max(lower, NSMaxRange(rendered.range) - 1)
             if let owner, starts[owner] <= lower, owner + 1 == tiles.count || upper < starts[owner + 1] { continue }
@@ -906,9 +1041,12 @@ nonisolated package struct RenderPresentation: Sendable {
     /// source tokens by index, and table grouping attaches rows to the
     /// previous header: a link, image, task or header token stripped away
     /// would change pairings or tables elsewhere.
-    static func pairsByIndex(_ source: [Token], _ rendered: [Token?]) -> Bool {
+    static func pairsByIndex(_ source: [Token], _ rendered: [Token?], wrapped: RangeSearchIndex? = nil) -> Bool {
         source.count == rendered.count && zip(source, rendered).allSatisfy { token, rendered in
-            switch token.kind {
+            if rendered == nil, let end = wrapped?.end(containing: token.range.location), NSMaxRange(token.range) <= end {
+                return true
+            }
+            return switch token.kind {
             case .link, .wikiLink, .autoLink, .image, .taskChecked, .taskUnchecked, .tableHeader: rendered != nil
             default: true
             }
@@ -1002,13 +1140,16 @@ nonisolated package struct RenderPresentation: Sendable {
         if actual.wideMarkers.mapValues(\.width) != expected.wideMarkers.mapValues(\.width) { return "list widths" }
         if actual.links != expected.links { return "links" }
         if actual.headingSourceStarts != expected.headingSourceStarts { return "heading starts" }
-        if actual.codeBlockRanges != expected.codeBlockRanges { return "code blocks \(actual.codeBlockRanges) vs \(expected.codeBlockRanges)" }
+        if actual.codeBlockPanels != expected.codeBlockPanels { return "code blocks \(actual.codeBlockRanges) vs \(expected.codeBlockRanges)" }
         if actual.fallbackLocations != expected.fallbackLocations { return "fallback \(actual.fallbackLocations) vs \(expected.fallbackLocations)" }
         let bars = actual.blockquoteBars.map { "\($0.nestingLevel):\($0.range)" }, expectedBars = expected.blockquoteBars.map { "\($0.nestingLevel):\($0.range)" }
         if bars != expectedBars { return "bars \(bars) vs \(expectedBars)" }
         let tables = actual.tableLayouts.map { "\($0.sourceRange) \($0.fullRange) \($0.headerRange) \($0.rowRanges)" }
         let expectedTables = expected.tableLayouts.map { "\($0.sourceRange) \($0.fullRange) \($0.headerRange) \($0.rowRanges)" }
         if tables != expectedTables { return "tables \(tables) vs \(expectedTables)" }
+        for (a, b) in zip(actual.tableLayouts, expected.tableLayouts) {
+            if a.wrapped?.cells.map(\.sourceRange) != b.wrapped?.cells.map(\.sourceRange) { return "wrapped cell locations" }
+        }
         let images = actual.images.map { "\($0.range) \($0.rendering) \($0.reference)" }
         let expectedImages = expected.images.map { "\($0.range) \($0.rendering) \($0.reference)" }
         if images != expectedImages { return "images \(images) vs \(expectedImages)" }
@@ -1342,7 +1483,7 @@ extension RenderPresentation {
         let stripped: Int
         /// In the window's rendered text, except `originalRange` (window source).
         let taskItems: [MarkdownRenderer.TaskItem]
-        let codeBlockRanges: [NSRange]
+        let codeBlockPanels: [CodeBlockPanel]
         let barsByLevel: [[NSRange]]
         let links: [MarkdownRenderer.RenderedLink]
         let headings: [Int: Int]
@@ -1375,7 +1516,7 @@ extension RenderPresentation {
             && windowMap.renderedPosition(fromSource: local.length) == rendered.length
         guard fits else {
             return ProvisionalRender(window: window, text: Self.plainText(text, renderer: renderer), edits: [], breaks: [],
-                                     stripped: local.length, taskItems: [], codeBlockRanges: [], barsByLevel: [], links: [], headings: [:], tableLayouts: [],
+                                     stripped: local.length, taskItems: [], codeBlockPanels: [], barsByLevel: [], links: [], headings: [:], tableLayouts: [],
                                      images: [], fallbackLocations: [], hazards: window.length > 0 ? [window] : [])
         }
         var levels: [[NSRange]] = []
@@ -1395,7 +1536,7 @@ extension RenderPresentation {
                                                                                       length: $0.originalRange.length),
                                                                isChecked: $0.isChecked)
                                  },
-                                 codeBlockRanges: out.codeBlockRanges, barsByLevel: levels, links: out.links, headings: out.headingSourceStarts, tableLayouts: out.tableLayouts,
+                                 codeBlockPanels: out.codeBlockPanels, barsByLevel: levels, links: out.links, headings: out.headingSourceStarts, tableLayouts: out.tableLayouts,
                                  images: out.images.map {
                                      MarkdownRenderer.RenderedImage(reference: $0.reference.shifted(by: shift), range: $0.range, rendering: $0.rendering)
                                  },
@@ -1450,8 +1591,7 @@ extension RenderPresentation {
                                       isChecked: $0.isChecked)
         }
         let moved = { (range: NSRange) in NSRange(location: range.location + renderedStart, length: range.length) }
-        Self.splice(&codeBlockRanges, from: renderedStart, to: renderedEnd, with: render.codeBlockRanges.map(moved),
-                    shifts: renderedDelta != 0, location: \.location) { NSRange(location: $0.location + renderedDelta, length: $0.length) }
+        spliceCodePanels(render.codeBlockPanels, from: renderedStart, to: renderedEnd, delta: renderedDelta)
         spliceNavigation(render.links, headings: render.headings, replacing: current, at: renderedStart,
                          sourceDelta: delta, displayDelta: renderedDelta)
         Self.splice(&tableLayouts, from: renderedStart, to: renderedEnd,

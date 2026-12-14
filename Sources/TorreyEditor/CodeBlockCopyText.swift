@@ -26,6 +26,13 @@ public struct CodeCopyBlock: Equatable {
 /// `MarkdownRenderer`.
 public enum CodeBlockCopyText {
 
+    /// When a splice changes only the text outside code blocks, keep the
+    /// existing copy payloads and move their ranges with the panels.
+    public static func repositioning(_ blocks: [CodeCopyBlock], to panels: [CodeBlockPanel]) -> [CodeCopyBlock]? {
+        guard blocks.count == panels.count else { return nil }
+        return zip(panels, blocks).map { CodeCopyBlock(range: $0.range, text: $1.text) }
+    }
+
     /// Extracts the copyable text for one code block.
     ///
     /// `range` is already in rendered (fence-stripped) coordinates — the

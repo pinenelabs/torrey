@@ -296,14 +296,14 @@ nonisolated public struct MarkdownSpliceFacts: Equatable, Sendable {
     /// The facts after `oldWindow` became `newWindow` (same start): facts
     /// after the window shift, and the window's are replaced by
     /// `windowLiterals` (inline, no line breaks) and `windowHazards` (whole
-    /// lines). The window held no block literal or image before or after.
+    /// lines). Render may also supply a verified, self-contained code fence.
     mutating func splice(oldWindow: NSRange, newWindow: NSRange, windowLiterals: [NSRange], windowHazards: [NSRange],
-                         definitionMarkerDelta: Int) {
+                         definitionMarkerDelta: Int, windowBlocks: [NSRange] = []) {
         let delta = newWindow.length - oldWindow.length
         Self.splice(&inlineLiterals, oldWindow: oldWindow, with: windowLiterals, delta: delta, location: \.location) {
             NSRange(location: $0.location + delta, length: $0.length)
         }
-        Self.splice(&blockLiterals, oldWindow: oldWindow, with: [], delta: delta, location: \.location) {
+        Self.splice(&blockLiterals, oldWindow: oldWindow, with: windowBlocks, delta: delta, location: \.location) {
             NSRange(location: $0.location + delta, length: $0.length)
         }
         Self.splice(&references, oldWindow: oldWindow, with: [], delta: delta, location: \.sourceRange.location) {

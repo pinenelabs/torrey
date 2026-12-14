@@ -7,7 +7,7 @@ import Torrey
 /// history costs memory in proportion to what was edited rather than to the
 /// document (two whole sources per step grew the heap by ~2 MiB per keystroke
 /// at 2 MB).
-struct SourceUndoStep: Equatable, Sendable {
+public struct SourceUndoStep: Equatable, Sendable {
     /// One contiguous span within a step, in UTF-16 coordinates of the source
     /// the step applies to.
     struct Patch: Equatable, Sendable {
@@ -49,7 +49,7 @@ struct SourceUndoStep: Equatable, Sendable {
     }
 
     /// The step that undoes this one, applying to the source this one restores.
-    var inverse: SourceUndoStep {
+    public var inverse: SourceUndoStep {
         var delta = 0
         var reversed: [Patch] = []
         reversed.reserveCapacity(patches.count)
@@ -87,7 +87,7 @@ struct SourceUndoStep: Equatable, Sendable {
     /// The step reverting a batch of sorted, disjoint edits applied simultaneously
     /// to `previous` (in `previous`'s pre-edit UTF-16 coordinates). Nil when no
     /// code units change or edits are invalid/overlapping.
-    init?(reverting edits: [(range: NSRange, replacement: String)], in previous: String) {
+    public init?(reverting edits: [(range: NSRange, replacement: String)], in previous: String) {
         guard !edits.isEmpty else { return nil }
         if edits.count == 1 {
             self.init(reverting: edits[0], in: previous)
@@ -123,7 +123,7 @@ struct SourceUndoStep: Equatable, Sendable {
 
     /// The step reverting `previous` to `current`, found by comparing their
     /// code units once. Nil only when the code units are unchanged.
-    init?(reverting previous: String, to current: String) {
+    public init?(reverting previous: String, to current: String) {
         let old = previous as NSString
         guard let change = MarkdownEditing.codeUnitDifference(from: old, to: current as NSString) else { return nil }
         self.init((change.range, change.replacement), in: old)
@@ -239,8 +239,9 @@ struct SourceUndoStep: Equatable, Sendable {
     }
 
     /// The source this step restores from `source`, or nil when `source` is
-    /// not the text it applies to (`applies(to:)`).
-    func restoring(_ source: String) -> String? {
+    /// not the text it applies to. The caller must check its document
+    /// revision too, since only the changed ranges and length are verified.
+    public func restoring(_ source: String) -> String? {
         guard applies(to: source) else { return nil }
         let isNative = source.utf8.withContiguousStorageIfAvailable { _ in true } ?? false
         if patches.count == 1 {

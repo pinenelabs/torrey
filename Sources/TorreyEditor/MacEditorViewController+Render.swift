@@ -167,7 +167,7 @@ extension MacEditorViewController {
     /// active block's syntax is hidden, the caret's block. A table therefore
     /// collapses only once the selection is entirely outside it. (With the
     /// syntax shown, the caret's block is raw Markdown already.)
-    private func expandedTableRanges(rawBlock: NSRange?) -> [NSRange] {
+    func expandedTableRanges(rawBlock: NSRange?) -> [NSRange] {
         guard mode == .render else { return [] }
         if isFindBarShown { return [NSRange(location: 0, length: (text as NSString).length)] }
         var ranges: [NSRange] = []
@@ -543,8 +543,7 @@ extension MacEditorViewController {
         renderTaskItems = renderResult.taskItems
         renderPresentation = nil
         if mode == .render, renderSplicesEnabled, !legacyFullPaths, !compactsImages,
-           headingReveal == nil, findRevealBlockRange == nil, frontmatterPresentation == .source,
-           !recognizesFootnotes, linkResolver == nil, !renderResult.tableLayouts.contains(where: { $0.isWrapped || (!$0.isGrid && $0.requiredWidth != nil) }) {
+           headingReveal == nil, findRevealBlockRange == nil, linkResolver == nil {
             var presentation = RenderPresentation(source: source, result: renderResult, rawBlock: rawBlock,
                                                   blockImages: blockImages, renderer: renderer)
             presentation.allowsLineStructureChanges = renderLineStructureSplices

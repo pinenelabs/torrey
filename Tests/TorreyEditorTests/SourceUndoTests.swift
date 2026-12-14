@@ -7,6 +7,21 @@ import Torrey
 /// Undo history holds edits (`SourceUndoStep`), not whole sources. Undo and
 /// redo must restore exactly what the legacy whole-source history restores.
 final class SourceUndoStepTests: XCTestCase {
+    func testFortyKeystrokesKeepOnlyChangedTextOnTwoMegabytes() throws {
+        let original = String(repeating: "a", count: 2_000_000)
+        var text = original
+        var history: [SourceUndoStep] = []
+        for index in 0..<40 {
+            let next = text.replacingUTF16Range(NSRange(location: 1_000_000 + index, length: 0), with: "x")
+            history.append(try XCTUnwrap(SourceUndoStep(reverting: text, to: next)))
+            text = next
+        }
+        let payload = history.flatMap(\.patches).reduce(0) { $0 + $1.expected.utf8.count + $1.restored.utf8.count }
+        XCTAssertEqual(payload, 40)
+        for step in history.reversed() { text = try XCTUnwrap(step.restoring(text)) }
+        XCTAssertTrue(MarkdownEditing.sameText(text, original))
+    }
+
     func testTrimsToTheCodeUnitsThatDiffer() throws {
         let step = try XCTUnwrap(SourceUndoStep(reverting: (NSRange(location: 2, length: 3), "abd"), in: "--abc--"))
         // An insertion into repeated text lands where comparing whole sources puts it.

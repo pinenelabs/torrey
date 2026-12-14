@@ -522,22 +522,23 @@ import XCTest
         try settle(harness)
         try assertVisible(harness)
 
-        // The empty line after the heading needs a Render pass on the first
-        // key. Further keys can wrap the prose before the main queue drains.
+        // The first key on the empty line after a heading should already
+        // splice. Later keys can wrap the prose before the main queue drains.
         let burst = String(repeating: "asdkfj", count: 24)
         let renders = controller.renderCount
+        let splices = controller.renderSpliceCount
         for (index, key) in burst.enumerated() {
             harness.type(String(key))
             if index == 0 {
                 XCTAssertTrue(view.suppressScrollToVisible)
-                XCTAssertNotNil(controller.proseTail)
+                XCTAssertEqual(controller.renderSpliceCount, splices + 1)
             }
             if index % 12 == 11 {
                 controller.view.layoutSubtreeIfNeeded()
                 try assertVisible(harness)
             }
         }
-        XCTAssertEqual(controller.renderCount, renders + 1)
+        XCTAssertEqual(controller.renderCount, renders)
         XCTAssertEqual(controller.text, source + burst)
         XCTAssertEqual(view.selectedRange(), NSRange(location: try XCTUnwrap(view.textStorage).length, length: 0))
         try settle(harness)

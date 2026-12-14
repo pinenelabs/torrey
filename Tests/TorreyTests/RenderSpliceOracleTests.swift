@@ -367,6 +367,33 @@ import XCTest
 
     // MARK: - Line structure
 
+    func testClosedFenceBodiesAndDelimiterChanges() {
+        let settings = RenderSettings(showsRawBlock: false, allowsLineStructureChanges: true)
+        for body in ["", "one", "one\n\ntwo"] {
+            let prefix = "Before\n\n```swift\n"
+            let source = prefix + body + "\n```\n\nAfter **here**"
+            var model = RenderSpliceModel(source, settings: settings)
+            for key in ["x", "\n", "y"] {
+                let range = NSRange(location: prefix.utf16.count, length: 0)
+                XCTAssertTrue(model.edit(range, key), "body \(body.debugDescription) key \(key.debugDescription) \(model.sortedDeclines)")
+                guard model.assertMatchesFull(self, "fence body \(body.debugDescription) key \(key.debugDescription)") else { return }
+            }
+            XCTAssertTrue(model.edit(NSRange(location: prefix.utf16.count, length: 1), "z"), model.sortedDeclines)
+            guard model.assertMatchesFull(self, "same-length replacement") else { return }
+            XCTAssertFalse(model.edit(NSRange(location: prefix.utf16.count, length: 0), "```\n"))
+            guard model.assertMatchesFull(self, "premature close") else { return }
+        }
+        let start = "Before\n\n```swift\nlet x = 1\n\n```\n"
+        var below = RenderSpliceModel(start + "First line\n\nLast", settings: settings)
+        for key in ["x", "\n", "More"] {
+            XCTAssertTrue(below.edit(NSRange(location: start.utf16.count + 5, length: 0), key), below.sortedDeclines)
+            guard below.assertMatchesFull(self, "directly below a fence") else { return }
+        }
+        var open = RenderSpliceModel("```swift\nabc", settings: settings)
+        XCTAssertFalse(open.edit(NSRange(location: 8, length: 0), "x"))
+        _ = open.assertMatchesFull(self, "unclosed fence")
+    }
+
     /// With line breaks and blank-line changes allowed, every step still matches a full render.
     func testLineStructureEditsMatchFullRender() {
         var random = WindowRandom(seed: 0x5E4D_0007 ^ seed)

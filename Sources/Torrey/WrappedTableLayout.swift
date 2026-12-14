@@ -62,7 +62,22 @@ public struct WrappedTableLayout: @unchecked Sendable {
     /// Each column's alignment, from the delimiter row's colons.
     public let columnAlignments: [MarkdownRenderer.TableLayout.ColumnAlignment]
     /// Every cell, row by row; every row has `columnWidths.count` cells.
-    public let cells: [Cell]
+    public private(set) var cells: [Cell]
+
+    /// Reuse the measured lines and cell text when a preceding edit moves
+    /// this table. Missing cells in ragged rows have no source coordinate.
+    func shiftingSource(by delta: Int) -> Self {
+        guard delta != 0 else { return self }
+        var moved = self
+        moved.cells = cells.map { cell in
+            guard cell.sourceRange.location != NSNotFound else { return cell }
+            var range = cell.sourceRange
+            range.location += delta
+            return Cell(row: cell.row, column: cell.column, frame: cell.frame, text: cell.text,
+                        sourceRange: range, lines: cell.lines)
+        }
+        return moved
+    }
     /// The table's full content size. Its width is `availableWidth` when
     /// whole words fit that width; otherwise it is the columns' min-content
     /// widths, wider than `visibleWidth`, and the table scrolls horizontally.

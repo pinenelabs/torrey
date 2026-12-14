@@ -42,6 +42,47 @@ import Torrey
         return image
     }()
 
+    func testBodyTypingWithFootnotesAndMetadataEnabled() {
+        let source = "---\ntags: [work]\n---\n\n# Title\n\nWrite here today.\n\nA note[^a].\n\n[^a]: More\n\nEnd"
+        for style in [FrontmatterPresentation.collapsed, .expanded] {
+            let pair = Self.pair(source, showsRawBlock: false, images: true) {
+                $0.recognizesFootnotes = true
+                $0.frontmatterPresentation = style
+            }
+            defer { pair.close() }
+            pair.perform(.caret(NSMaxRange((source as NSString).range(of: "Write here"))))
+            let before = pair.current.renderSpliceCount
+            pair.perform(.type(" quickly"))
+            XCTAssertEqual(pair.current.renderSpliceCount, before + 1, "\(pair.current.renderDeclines)")
+            check(pair, "body with \(style) header")
+            pair.perform(.returnKey)
+            check(pair, "Return")
+            pair.perform(.undo)
+            check(pair, "undo Return")
+            pair.perform(.caret((pair.current.text as NSString).range(of: "[^a]").location + 2))
+            let count = pair.current.renderCount
+            pair.perform(.type("b"))
+            XCTAssertGreaterThan(pair.current.renderCount, count)
+            check(pair, "changed reference")
+        }
+    }
+
+    func testTypingInsideAClosedFenceMatchesFullRender() {
+        let source = "Before **here**\n\n```swift\nlet x = 1\n\nreturn x\n```\n\nAfter\n\n- [ ] Task"
+        let pair = Self.pair(source, showsRawBlock: false, images: true) {
+            $0.recognizesFootnotes = true
+            $0.frontmatterPresentation = .collapsed
+        }
+        defer { pair.close() }
+        pair.perform(.caret(NSMaxRange((source as NSString).range(of: "let x = 1"))))
+        for action in [LegacyEditorPair.Action.type("2"), .returnKey, .type("print"), .undo, .redo] {
+            let count = pair.current.renderSpliceCount
+            pair.perform(action)
+            XCTAssertEqual(pair.current.renderSpliceCount, count + 1, "\(action) \(pair.current.renderDeclines)")
+            check(pair, "fence \(action)")
+        }
+    }
+
     func testSpliceMovesNavigationAndGridRanges() {
         let source = "First paragraph\n\n# Topic\n\n[Details](https://example.org)\n\n| Key | Value |\n| --- | --- |\n| a | b |"
         let pair = Self.pair(source)

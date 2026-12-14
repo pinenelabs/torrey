@@ -95,7 +95,9 @@ public enum MarkdownEditing {
             let count = min(chunk, shorter - prefix)
             old.getCharacters(&a, range: NSRange(location: prefix, length: count))
             new.getCharacters(&b, range: NSRange(location: prefix, length: count))
-            for index in 0..<count where a[index] != b[index] { prefix += index; break scan }
+            if memcmp(a, b, count * MemoryLayout<unichar>.stride) != 0 {
+                for index in 0..<count where a[index] != b[index] { prefix += index; break scan }
+            }
             prefix += count
         }
         if prefix == shorter && old.length == new.length { return nil }
@@ -104,7 +106,9 @@ public enum MarkdownEditing {
             let count = min(chunk, shorter - prefix - suffix)
             old.getCharacters(&a, range: NSRange(location: old.length - suffix - count, length: count))
             new.getCharacters(&b, range: NSRange(location: new.length - suffix - count, length: count))
-            for index in (0..<count).reversed() where a[index] != b[index] { suffix += count - 1 - index; break scan }
+            if memcmp(a, b, count * MemoryLayout<unichar>.stride) != 0 {
+                for index in (0..<count).reversed() where a[index] != b[index] { suffix += count - 1 - index; break scan }
+            }
             suffix += count
         }
         // Keep surrogate pairs whole on both sides of the change.

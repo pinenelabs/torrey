@@ -133,6 +133,12 @@ Other host hooks on the macOS controller include `onSourceSelectionChange`, `onC
 
 When footnotes are enabled (`recognizesFootnotes`, off by default), rendered footnote markers carry `.link` attributes whose URL scheme is `torrey-footnote`. The macOS editor handles these itself. If you display a `RenderResult` in your own view, treat that scheme as internal navigation rather than opening it, or set `linksFootnotes = false` on the renderer.
 
+### Incremental editing and undo
+
+The Mac editor updates a local range when it can verify that the rest of the display stays unchanged. UIKit hosts using the default image markers can initialize `IncrementalRender` from a full render. After committed input, pass the updated source, the previous display string and the live text storage string to `edit`. Apply the returned replacement in the live storage and restore the selection through the updated position map. Rebuild from a full render when `edit` returns `nil` or the rendering settings change. Leave marked text under the keyboard's control until composition ends.
+
+`SourceUndoStep` stores the changed text in UTF-16 source coordinates. A host keeps its own selection and document revision with each step, checks the revision before calling `restoring`, and uses `inverse` for redo. Supply the individual edits for a sparse operation such as Replace All so unchanged text between matches stays out of history.
+
 ### Images in rendered output
 
 `MarkdownRenderer.render` takes an `imageRendering` closure that chooses, per reference, between `.marker` (the default linked marker), `.source` (the authored expression stays visible) and `.placeholder` (one U+FFFC character where your attachment goes):

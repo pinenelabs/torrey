@@ -33,6 +33,26 @@ final class WrappedTableRenderTests: XCTestCase {
         renderer.render(source, editingBlockRange: editingBlockRange)
     }
 
+    func testSpliceMovesWrappedCellTargetsAndDeclinesExpansion() throws {
+        let source = "A paragraph\n\n" + Self.week + "\n\nLast paragraph"
+        renderer.recognizesFootnotes = true
+        renderer.frontmatterPresentation = .collapsed
+        let initial = render(source)
+        XCTAssertTrue(try XCTUnwrap(initial.tableLayouts.first).isWrapped)
+        var state = RenderPresentation(source: source, result: initial, rawBlock: nil, blockImages: false, renderer: renderer)
+        let display = NSMutableAttributedString(attributedString: initial.attributedString)
+        let insertion = NSRange(location: 1, length: 0)
+        let changed = source.replacingUTF16Range(insertion, with: " longer")
+        let splice = try state.edit(insertion, replacement: " longer", newSource: changed, rawBlock: nil, renderer: renderer)
+        for edit in splice.storageEdits { display.replaceCharacters(in: edit.range, with: edit.replacement) }
+        XCTAssertNil(state.difference(fromFullRenderBy: renderer, display: display))
+        renderer.expandedTableRanges = [(changed as NSString).range(of: "Monday")]
+        XCTAssertThrowsError(try state.setRawBlock(nil, renderer: renderer))
+        renderer.expandedTableRanges = []
+        renderer.availableTableWidth = 900
+        XCTAssertThrowsError(try state.setRawBlock(nil, renderer: renderer))
+    }
+
     private func paragraphStyle(at location: Int, in result: MarkdownRenderer.RenderResult) -> NSParagraphStyle? {
         result.attributedString.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
     }
