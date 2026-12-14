@@ -75,13 +75,17 @@ public struct RenderInlineTyping {
         let body = text[first...last]
         var opening = ["~~", "**", "*"].filter(markers.contains).joined()
         if markers.contains("`") {
-            // Count literal ASCII backticks even when a combining mark follows one.
-            let longest = body.utf8.split(whereSeparator: { $0 != 0x60 }).map(\.count).max() ?? 0
-            opening = String(repeating: "`", count: longest + 1)
-            // A boundary backtick would merge into the delimiter. Reversing
-            // the opening below also puts a space before the closing run.
-            if body.utf8.first == 0x60 || body.utf8.last == 0x60 { opening += " " }
+            opening = Self.codeOpening(for: body)
         }
         return String(text[..<first]) + opening + body + String(opening.reversed()) + text[text.index(after: last)...]
+    }
+
+    /// Keep the typing and selection commands on the same delimiter rules.
+    static func codeOpening(for body: Substring) -> String {
+        // Count ASCII backticks even when a combining mark follows one.
+        let longest = body.utf8.split(whereSeparator: { $0 != 0x60 }).map(\.count).max() ?? 0
+        let delimiter = String(repeating: "`", count: longest + 1)
+        // Reversing the opening puts a matching space before the closing run.
+        return body.utf8.first == 0x60 || body.utf8.last == 0x60 ? delimiter + " " : delimiter
     }
 }

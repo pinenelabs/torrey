@@ -30,6 +30,29 @@ final class RenderFormattingTests: XCTestCase {
         }
     }
 
+    func testMultibacktickSpanDoesNotSuppressLaterListContinuation() {
+        for (first, expected) in [("``` `` ```", "\n- "), ("```swift", "\n"), ("~~~`lang", "\n")] {
+            let source = first + "\n- item"
+            let caret = NSRange(location: source.utf16.count, length: 0)
+            let edit = InputRules.listReturnEdit(source: source, selection: caret, kind: .paragraph)
+            XCTAssertEqual(edit?.replacement, expected, first)
+        }
+    }
+
+    func testInlineCodeTogglePreservesTheSelectedLiteralContent() throws {
+        for literal in ["`", "``", "a`b", "`emoji 🌲", "a``"] {
+            let selection = NSRange(location: 0, length: literal.utf16.count)
+            let change = try XCTUnwrap(MarkdownEditing.formattingInlineSelection("`", in: literal, selection: selection))
+            let body = try XCTUnwrap(change.selectionAfter)
+            XCTAssertEqual((change.replacement as NSString).substring(with: body), literal)
+            let undo = try XCTUnwrap(MarkdownEditing.formattingInlineSelection("`", in: change.replacement, selection: body))
+            XCTAssertEqual(undo.replacement, literal)
+            XCTAssertEqual(undo.selectionAfter, selection)
+        }
+        let fence = "```` ``` ````\n# Next"
+        XCTAssertNil(MarkdownEditing.formattingInlineSelection("`", in: fence, selection: NSRange(location: 5, length: 3)))
+    }
+
     func testSelectedBoldAndItalicCanBeToggledIndependently() throws {
         var source = "Word"
         var selection = NSRange(location: 0, length: 4)
@@ -147,6 +170,25 @@ final class MacRenderFormattingTests: XCTestCase {
         view.deleteBackward(nil)
         XCTAssertEqual(view.string, "``a\nNext")
         XCTAssertEqual(controller.text, "``` ``a ```\n# Next")
+    }
+
+    func testToggleAfterTypingTwoBackticksKeepsBothSelected() {
+        let (controller, window) = editor("\n# Next")
+        defer { window.close() }
+        let view = controller.listsEditor
+        controller.goToSourceLocation(0)
+        controller.toggleMarkdownWrapper("`")
+        for _ in 0..<2 { view.insertText("`", replacementRange: view.selectedRange()) }
+        let wrapped = "``` `` ```\n# Next"
+        XCTAssertEqual(controller.text, wrapped)
+        let selected = NSRange(location: 0, length: 2)
+        view.setSelectedRange(selected)
+        for expected in ["``\n# Next", wrapped] {
+            controller.toggleMarkdownWrapper("`")
+            XCTAssertEqual(controller.text, expected)
+            XCTAssertEqual(view.string, "``\nNext")
+            XCTAssertEqual(view.selectedRange(), selected)
+        }
     }
 
     func testEachInlineButtonArmsTypesAcrossSpacesAndTogglesOff() {

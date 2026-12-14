@@ -1,4 +1,5 @@
 import Foundation
+import Torrey
 
 extension MarkdownEditing {
     /// Four leading spaces start an indented code block in Markdown and
@@ -117,16 +118,40 @@ extension MarkdownEditing {
                 }
             }
             let action = inlineAction(marker, in: part.body, selection: local)
+            let updated = line.replacingCharacters(in: action.replaceRange, with: action.replacement)
+            // Do not expose a literal fence that would capture subsequent lines.
+            if marker == "`", FencedCodeBlock(openingAt: 0, in: updated as NSString) != nil { return nil }
             var kept = action.selectionAfter
             kept.location += range.location + replacement.utf16.count
             retained = retained.map { NSUnionRange($0, kept) } ?? kept
-            replacement += line.replacingCharacters(in: action.replaceRange, with: action.replacement) + part.ending
+            replacement += updated + part.ending
         }
         guard let retained else { return nil }
         return Change(range: range, replacement: replacement, selectionAfter: retained)
     }
 
     private static func inlineAction(_ marker: String, in text: String, selection: NSRange) -> InputRules.WrapperAction {
+        if marker == "`", text.contains("`") {
+            // The visible selection may itself consist of backticks. Match
+            // the real enclosing span before interpreting any as delimiters.
+            let line = text as NSString
+            for token in HighlightTokenizer().tokens(in: text) where token.kind == .codeInline {
+                let span = token.range
+                guard NSIntersectionRange(span, selection) == selection else { continue }
+                let width = SyntaxStripper.inlineCodeDelimiterWidth(line.substring(with: span))
+                let body = NSRange(location: span.location + width, length: span.length - 2 * width)
+                let selected = NSIntersectionRange(body, selection)
+                guard selected.length > 0 else { continue }
+                let literal = line.substring(with: body)
+                return .init(replaceRange: span, replacement: literal,
+                             selectionAfter: NSRange(location: selected.location - width, length: selected.length))
+            }
+            let literal = line.substring(with: selection)
+            let opening = RenderInlineTyping.codeOpening(for: literal[...])
+            return .init(replaceRange: selection, replacement: opening + literal + String(opening.reversed()),
+                         selectionAfter: NSRange(location: selection.location + opening.utf16.count,
+                                                 length: selection.length))
+        }
         // A single star taken from **bold** would remove bold when the user
         // adds italic. Match the visible word even when the selection includes
         // one or both delimiters at a paragraph boundary.

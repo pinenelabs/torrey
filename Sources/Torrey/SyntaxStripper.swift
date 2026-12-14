@@ -504,7 +504,7 @@ nonisolated public final class SyntaxStripper {
 
     /// Render and position mapping must remove the same delimiters. A pair
     /// of spaces separates literal edge backticks from the enclosing runs.
-    private static func inlineCodeDelimiterWidth(_ text: String) -> Int {
+    package static func inlineCodeDelimiterWidth(_ text: String) -> Int {
         let bytes = text.utf8
         let ticks = bytes.prefix(while: { $0 == 0x60 }).count
         guard ticks > 0, bytes.count >= ticks * 2,

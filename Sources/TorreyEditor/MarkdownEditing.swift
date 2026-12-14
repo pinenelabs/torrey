@@ -462,7 +462,12 @@ public enum MarkdownEditing {
             guard count >= 3 else { continue }
             if let fence = opening {
                 if marker == fence.0, count >= fence.1, line.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty { opening = nil }
-            } else { opening = (marker, count, offset) }
+            } else {
+                // Like the renderer, reject a backtick fence whose info
+                // string contains another backtick, including inline code.
+                if marker == "`", line.dropFirst(count).utf8.contains(0x60) { continue }
+                opening = (marker, count, offset)
+            }
         }
         return opening?.2
     }
