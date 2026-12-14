@@ -5,7 +5,8 @@ A native Markdown editor for macOS and a Markdown toolkit for macOS and iOS, fro
 Keep a single Markdown string as your document. Show the source, highlight its syntax, edit the formatted text, or rearrange it as rows. Torrey maps selections and edits back to the source, even when the visible text hides Markdown delimiters.
 
 <p align="center">
-  <img src="docs/images/field-notes.jpg" width="461" alt="Torrey’s SwiftUI editor on macOS in Render mode, showing a hiking note with a checklist, blockquote, inline code and table.">
+  <img src="docs/images/torrey-logo.jpg" width="300" alt="Torrey logomark.">
+  <img src="docs/images/torrey-sample.png" width="420" alt="Torrey’s SwiftUI editor on macOS in Render mode, showing a hiking note with a checklist, blockquote, inline code and table.">
 </p>
 
 ## Edit Markdown in SwiftUI
