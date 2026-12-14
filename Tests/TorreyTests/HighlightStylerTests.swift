@@ -108,10 +108,10 @@ final class HighlightStylerTests: XCTestCase {
 
         for (text, bullet, number) in [(highlighted as NSAttributedString, "-", "12)"), (rendered, "•", "12.")] {
             let expected: [(String, UInt32)] = [
-                ("Ordinary", 0x1A1A1A), ("First", 0x005F73), ("Second", 0x0A9396), ("Third", 0x94D2BD),
+                ("Ordinary", 0x1A1A1A), ("First", 0x005F73), ("Second", 0x087C7F), ("Third", 0x347B63),
                 ("Fourth", 0x3E3E3E), ("Fifth", 0x3E3E3E), ("Sixth", 0x3E3E3E),
-                (bullet, 0x0A9396), (number, 0x005F73), ("Quoted", 0x3E3E3E),
-                ("hyperlink", 0x0A9396), ("Picture", 0xE9D8A6), ("sampleCode", 0x3E3E3E), ("fencedCode", 0x3E3E3E)
+                (bullet, 0x087C7F), (number, 0x005F73), ("Quoted", 0x3E3E3E),
+                ("hyperlink", 0x087C7F), ("Picture", 0x866C21), ("sampleCode", 0x3E3E3E), ("fencedCode", 0x3E3E3E)
             ]
             for (substring, hex) in expected {
                 let index = (text.string as NSString).range(of: substring).location
@@ -127,6 +127,21 @@ final class HighlightStylerTests: XCTestCase {
         XCTAssertEqual(try lightRGB(of: theme.codeBlockBackgroundColor), 0xE4E3E9)
         XCTAssertEqual(try lightRGB(of: theme.blockquoteLineColor), 0xE4E3E9)
         XCTAssertEqual(theme.headingScales, GitHubMarkdownStyle().headingScales)
+    }
+
+    func testTorreyLightAccentsHaveReadableContrastOnWhite() throws {
+        let style = TorreyMarkdownStyle()
+        func linear(_ byte: UInt32) -> Double {
+            let channel = Double(byte & 0xff) / 255
+            return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        for (name, color) in [("H2", style.headingColor(for: 2)), ("H3", style.headingColor(for: 3)),
+                              ("link", style.linkColor), ("image", style.imageColor),
+                              ("list marker", style.listMarkerColor)] {
+            let rgb = try lightRGB(of: color)
+            let luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+            XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 4.5, name)
+        }
     }
 
     private func lightRGB(of color: PlatformColor) throws -> UInt32 {

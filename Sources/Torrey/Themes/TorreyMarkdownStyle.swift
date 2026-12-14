@@ -12,12 +12,12 @@ public nonisolated struct TorreyMarkdownStyle: MarkdownStyle {
     private let github = GitHubMarkdownStyle()
     private static let ink = color(light: 0x3E3E3E, dark: 0xE4E3E9)
     private static let deepTeal = color(light: 0x005F73, dark: 0x70CBDD)
-    private static let teal = color(light: 0x0A9396, dark: 0x56CFCA)
-    private static let mint = color(light: 0x94D2BD, dark: 0x94D2BD)
+    private static let teal = color(light: 0x087C7F, dark: 0x56CFCA)
+    private static let mint = color(light: 0x347B63, dark: 0x94D2BD)
     private static let paper = color(light: 0xE4E3E9, dark: 0x323138)
     private static let body = color(light: 0x1A1A1A, dark: 0xF2F2F4)
     private static let quoteLine = color(light: 0xE4E3E9, dark: 0x51505A)
-    private static let sand = color(light: 0xE9D8A6, dark: 0xE9D8A6)
+    private static let sand = color(light: 0x866C21, dark: 0xE9D8A6)
 
     public var textColor: Color { Self.body }
     public var emphasisColor: Color? { nil }
