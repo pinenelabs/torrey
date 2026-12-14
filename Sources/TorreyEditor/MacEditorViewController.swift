@@ -751,6 +751,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// syntax is hidden, even though `activeEditingBlockRange` still tracks
     /// the cursor.
     var rawEditingBlockRange: NSRange?
+    var inlineTyping = RenderInlineTyping()
     /// The heading block a Backspace at its visible start revealed
     /// (`revealHeadingMarker`): its source start, and the source it was last
     /// shown with. `reRender` alone decides whether it still shows raw (see
@@ -913,8 +914,12 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         applyMode()
     }
 
-    /// Tab width in spaces
-    public var tabWidth: Int = 4
+    /// An explicit host preference overrides the mode's default indentation.
+    private var preferredTabWidth: Int?
+    public var tabWidth: Int {
+        get { preferredTabWidth ?? (mode == .render ? MarkdownEditing.renderIndentWidth : 4) }
+        set { preferredTabWidth = newValue }
+    }
 
     /// Line spacing in points
     public var paragraphSpacing: CGFloat = 2 {
@@ -1012,6 +1017,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     public var showSyntaxForActiveBlock: Bool = true {
         didSet {
             guard showSyntaxForActiveBlock != oldValue else { return }
+            inlineTyping = .init()
             updateRenderSyntaxVisibility()
         }
     }
@@ -1051,6 +1057,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             // Code units, not canonical equivalence: a host that rewrites `é` as `e` + U+0301
             // must see its bytes adopted, or the next edit would write the old ones back.
             guard !MarkdownEditing.sameText(text, newValue) else { return }
+            inlineTyping = .init()
             headingReveal = nil
             footnoteNavigation = FootnoteNavigation()
             // A composition begun on the old text names nothing in the new one, and the new
@@ -1701,6 +1708,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
 
     public func setMode(_ newMode: EditorMode) {
         guard mode != newMode else { return }
+        inlineTyping = .init()
         headingReveal = nil
         let previousMode = mode
         closeLinkEditor()

@@ -139,6 +139,14 @@ The Mac editor updates a local range when it can verify that the rest of the dis
 
 `SourceUndoStep` stores the changed text in UTF-16 source coordinates. A host keeps its own selection and document revision with each step, checks the revision before calling `restoring`, and uses `inverse` for redo. Supply the individual edits for a sparse operation such as Replace All so unchanged text between matches stays out of history.
 
+### Formatting in Render
+
+With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. With a selection, each affected line gets its own inline delimiters.
+
+Titles, checklists, quotes, lists, indentation and code blocks apply to the current source line or every line touched by a selection. A selection ending at the start of the next line excludes it. Render defaults to two spaces per indent because four leading spaces can start a Markdown code block. Table structure editing still requires Text or Highlight.
+
+The Mac editor handles these actions directly. UIKit hosts can use `RenderInlineTyping` for committed text, `MarkdownEditing.formattingInlineSelection` for selected content and `MarkdownEditing.formattingParagraphs` for block edits. Restore each edit’s `selectionAfter` through the new position map.
+
 ### Images in rendered output
 
 `MarkdownRenderer.render` takes an `imageRendering` closure that chooses, per reference, between `.marker` (the default linked marker), `.source` (the authored expression stays visible) and `.placeholder` (one U+FFFC character where your attachment goes):

@@ -1,0 +1,197 @@
+import Foundation
+import Torrey
+import XCTest
+@testable import TorreyEditor
+
+final class RenderFormattingTests: XCTestCase {
+    func testSelectionIncludesFirstCharacterOfLastLineButNotAnUntouchedLine() {
+        for ending in ["\n", "\r", "\r\n"] {
+            let source = "A" + ending + "B" + ending + "C"
+            for count in 0...1 {
+                let selection = NSRange(location: 0, length: 1 + ending.utf16.count + count)
+                let edit = MarkdownEditing.formattingParagraphs(.prefix("1. "), in: source, selection: selection)
+                XCTAssertEqual(source.replacingUTF16Range(edit.range, with: edit.replacement),
+                               "1. A" + ending + (count == 0 ? "" : "2. ") + "B" + ending + "C")
+                XCTAssertEqual(edit.selectionAfter, NSRange(location: 3, length: selection.length + 3 * count))
+            }
+        }
+    }
+
+    func testMultilineInlineSelectionLeavesPrefixesAndWhitespaceAlone() throws {
+        let source = "# First  \n- Second\n- [x] Third"
+        let selected = NSRange(location: 2, length: source.utf16.count - 2)
+        for marker in ["**", "*", "~~", "`"] {
+            let edit = try XCTUnwrap(MarkdownEditing.formattingInlineSelection(marker, in: source, selection: selected))
+            let formatted = source.replacingUTF16Range(edit.range, with: edit.replacement)
+            XCTAssertEqual(formatted, "# \(marker)First\(marker)  \n- \(marker)Second\(marker)\n- [x] \(marker)Third\(marker)")
+            let retained = try XCTUnwrap(edit.selectionAfter)
+            let undo = try XCTUnwrap(MarkdownEditing.formattingInlineSelection(marker, in: formatted, selection: retained))
+            XCTAssertEqual(formatted.replacingUTF16Range(undo.range, with: undo.replacement), source)
+        }
+    }
+
+    func testSelectedBoldAndItalicCanBeToggledIndependently() throws {
+        var source = "Word"
+        var selection = NSRange(location: 0, length: 4)
+        for (marker, expected) in [("**", "**Word**"), ("*", "***Word***"), ("**", "*Word*"), ("*", "Word")] {
+            let edit = try XCTUnwrap(MarkdownEditing.formattingInlineSelection(marker, in: source, selection: selection))
+            source = source.replacingUTF16Range(edit.range, with: edit.replacement)
+            selection = try XCTUnwrap(edit.selectionAfter)
+            XCTAssertEqual(source, expected)
+            XCTAssertEqual((source as NSString).substring(with: selection), "Word")
+            XCTAssertEqual(MarkdownRenderer().render(source).attributedString.string, "Word")
+        }
+    }
+
+    func testIndentPreservesInlineAndParagraphPresentation() {
+        for source in ["**One two**!", "# **One two**!", "> **One two**!"] {
+            let edit = MarkdownEditing.formattingParagraphs(.indent(width: MarkdownEditing.renderIndentWidth),
+                in: source, selection: NSRange(location: 3, length: 0))
+            let shown = MarkdownRenderer().render(edit.replacement)
+            XCTAssertEqual(shown.attributedString.string, "  One two!", source)
+        }
+    }
+
+    func testMixedChecklistKeepsCompletedItemsAndEmptyFinalLineCanBeRemoved() {
+        let source = "- [x] Done\nTodo"
+        let change = MarkdownEditing.formattingParagraphs(.prefix("- [ ] "), in: source,
+            selection: NSRange(location: 0, length: source.utf16.count))
+        XCTAssertEqual(change.replacement, "- [x] Done\n- [ ] Todo")
+        let headings = "# A\n# "
+        let remove = MarkdownEditing.formattingParagraphs(.prefix("# "), in: headings,
+            selection: NSRange(location: 2, length: 4))
+        XCTAssertEqual(remove.replacement, "A\n")
+        XCTAssertEqual(remove.selectionAfter, NSRange(location: 0, length: 2))
+    }
+
+    func testEmptyTitlesAreHiddenInRenderAndAddressable() {
+        for marker in ["# ", "## ", "### "] {
+            for suffix in ["", "\nNext"] {
+                let rendered = MarkdownRenderer().render(marker + suffix)
+                XCTAssertEqual(rendered.attributedString.string, suffix)
+                XCTAssertEqual(rendered.positionMap.sourcePosition(fromRendered: 0), marker.utf16.count)
+            }
+        }
+    }
+
+    func testParagraphStyleConversionAndCaretFollowContent() {
+        var source = "# New doc"
+        var caret = NSRange(location: 5, length: 0)
+        for prefix in ["## ", "- ", "1. ", "- [ ] ", "> ", "### ", "### "] {
+            let change = MarkdownEditing.formattingParagraphs(.prefix(prefix), in: source, selection: caret)
+            source = source.replacingUTF16Range(change.range, with: change.replacement)
+            caret = change.selectionAfter!
+            XCTAssertEqual((source as NSString).substring(from: caret.location), " doc")
+            XCTAssertTrue(source == prefix + "New doc" || source == "New doc")
+        }
+        XCTAssertEqual(source, "New doc")
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+@MainActor
+final class MacRenderFormattingTests: XCTestCase {
+    private func editor(_ source: String) -> (MacEditorViewController, NSWindow) {
+        let controller = MacEditorViewController()
+        controller.loadViewIfNeeded()
+        controller.showSyntaxForActiveBlock = false
+        controller.text = source
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        controller.setMode(.render)
+        window.makeFirstResponder(controller.listsEditor)
+        controller.listsEditor.undoManager?.groupsByEvent = false
+        return (controller, window)
+    }
+
+    func testEachInlineButtonArmsTypesAcrossSpacesAndTogglesOff() {
+        for marker in ["**", "*", "~~", "`"] {
+            let (c, window) = editor("# New doc\n\n")
+            defer { window.close() }
+            let view = c.listsEditor
+            c.goToSourceLocation(c.text.utf16.count)
+            c.toggleMarkdownWrapper(marker)
+            XCTAssertFalse(view.undoManager?.canUndo == true)
+            XCTAssertEqual(c.text, "# New doc\n\n")
+            var typed = ""
+            for letter in "One café 👩🏽‍💻" {
+                typed.append(letter)
+                view.insertText(String(letter), replacementRange: view.selectedRange())
+                XCTAssertEqual(view.string, "New doc\n\n" + typed, marker)
+                XCTAssertEqual(view.selectedRange(), NSRange(location: view.string.utf16.count, length: 0))
+            }
+            let formatted = "# New doc\n\n" + marker + typed + marker
+            XCTAssertEqual(c.text, formatted)
+            c.toggleMarkdownWrapper(marker)
+            view.insertText("!", replacementRange: view.selectedRange())
+            XCTAssertEqual(c.text, formatted + "!")
+            view.undoManager?.undo()
+            XCTAssertEqual(c.text, formatted)
+            view.undoManager?.redo()
+            XCTAssertEqual(c.text, formatted + "!")
+        }
+    }
+
+    func testBackspaceThroughRunAndMovingCaret() {
+        let (c, window) = editor("abc")
+        defer { window.close() }
+        let v = c.listsEditor
+        c.goToSourceLocation(1)
+        c.toggleMarkdownWrapper("**")
+        v.insertText("xy", replacementRange: v.selectedRange())
+        v.deleteBackward(nil)
+        XCTAssertEqual(c.text, "a**x**bc")
+        v.deleteBackward(nil)
+        XCTAssertEqual(c.text, "abc")
+        v.insertText("z", replacementRange: v.selectedRange())
+        XCTAssertEqual(c.text, "a**z**bc")
+        v.setSelectedRange(NSRange(location: 0, length: 0))
+        v.insertText("!", replacementRange: v.selectedRange())
+        XCTAssertEqual(c.text, "!a**z**bc")
+    }
+
+    func testPendingToggleCancellationAndReturn() {
+        let (c, window) = editor("")
+        defer { window.close() }
+        let v = c.listsEditor
+        let actions = EditorActions(controller: c)
+        actions.toggleItalic()
+        actions.toggleItalic()
+        v.insertText("A ", replacementRange: v.selectedRange())
+        actions.toggleItalic()
+        actions.toggleBold()
+        v.insertText("B", replacementRange: v.selectedRange())
+        v.insertText("\n", replacementRange: v.selectedRange())
+        v.insertText("C", replacementRange: v.selectedRange())
+        XCTAssertEqual(c.text, "A ***B***\nC")
+        XCTAssertEqual(v.string, "A B C") // The default Render setting flows a single line break.
+    }
+
+    func testAllParagraphActionsAtCaretKeepOriginalText() {
+        let actions: [(String, (EditorActions) -> Void)] = [
+            ("# ABC", { $0.toggleHeading(1) }), ("## ABC", { $0.toggleHeading(2) }),
+            ("### ABC", { $0.toggleHeading(3) }), ("- [ ] ABC", { $0.toggleCheckbox() }),
+            ("> ABC", { $0.toggleBlockquote() }), ("> ABC", { $0.toggleBlockquoteLines() }),
+            ("- ABC", { $0.toggleUnorderedList() }), ("1. ABC", { $0.toggleOrderedList() }),
+            ("  ABC", { $0.indent() }), ("```\nABC\n```\n", { $0.insertCodeBlock() })
+        ]
+        for (expected, action) in actions {
+            let (c, window) = editor("ABC")
+            defer { window.close() }
+            c.goToSourceLocation(1)
+            action(EditorActions(controller: c))
+            XCTAssertEqual(c.text, expected)
+            let view = c.listsEditor
+            view.insertText("x", replacementRange: view.selectedRange())
+            XCTAssertEqual(c.text, expected.replacingOccurrences(of: "ABC", with: "AxBC"))
+            view.undoManager?.undo()
+            view.undoManager?.undo()
+            XCTAssertEqual(c.text, "ABC")
+        }
+    }
+}
+#endif

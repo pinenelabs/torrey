@@ -25,6 +25,7 @@ public extension EditorActions {
                 insertTableColumnAfter: { [weak controller] in controller?.insertTableColumnAfter() },
                 deleteTableColumn: { [weak controller] in controller?.deleteTableColumn() }
             )
+        isTypingStyleActive = { [weak controller] marker in controller?.inlineTyping.contains(marker) == true }
         returnFromFootnote = { [weak controller] in controller?.returnFromFootnote() }
         followFootnote = { [weak controller] in controller?.followFootnote() }
         showFind = { [weak controller] in controller?.setShowFind(true, replace: false) }

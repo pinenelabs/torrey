@@ -70,6 +70,15 @@ nonisolated public final class HighlightTokenizer {
     // MARK: - Regular Expressions
 
     private let headingRegex: NSRegularExpression
+    // In Render an empty title is already a formatted insertion point. Keep
+    // the Highlight tokenizer's requirement for actual title text unchanged.
+    var rendersParagraphMarkers = false
+    private static let renderHeadingRegex = try! NSRegularExpression(
+        pattern: #"^ {0,3}(#{1,6})\h+(.*?)(?:\h+#+\h*)?$"#, options: .anchorsMatchLines
+    )
+    private static let renderQuoteRegex = try! NSRegularExpression(
+        pattern: #"^ {0,3}((?:>[ \t]*)+)(.*)$"#, options: .anchorsMatchLines
+    )
     private let boldItalicRegex: NSRegularExpression
     private let boldRegex: NSRegularExpression
     private let italicRegex: NSRegularExpression
@@ -305,7 +314,7 @@ nonisolated public final class HighlightTokenizer {
         }()
 
         // Headings
-        let headingMatches = matches(of: headingRegex, in: scanned, range: searchRange, excluding: [codeBlocks] + outside,
+        let headingMatches = matches(of: rendersParagraphMarkers ? Self.renderHeadingRegex : headingRegex, in: scanned, range: searchRange, excluding: [codeBlocks] + outside,
                                      noting: noteLineCrossing)
         tokens.append(contentsOf: headings(from: headingMatches, in: scanned))
 
@@ -335,7 +344,7 @@ nonisolated public final class HighlightTokenizer {
         tokens.append(contentsOf: scan(listRegex, .list, excluding: [tasks] + outside))
 
         // Blockquotes (custom extractor captures nesting level)
-        let blockquoteMatches = matches(of: blockquoteRegex, in: scanned, range: searchRange, excluding: outside)
+        let blockquoteMatches = matches(of: rendersParagraphMarkers ? Self.renderQuoteRegex : blockquoteRegex, in: scanned, range: searchRange, excluding: outside)
         tokens.append(contentsOf: blockquotes(from: blockquoteMatches, in: scanned))
 
         // Images and wikilinks
@@ -527,9 +536,10 @@ nonisolated public final class HighlightTokenizer {
 
             // Prefix = everything before the content capture group (group 2)
             let contentRange = match.range(at: 2)
-            let prefixLen = contentRange.location - match.range.location
-
-            tokens.append(Token(range: match.range, kind: kind, prefixLength: prefixLen))
+            let prefixLen = contentRange.location - hashRange.location
+            // Keep any indentation outside the syntax removed by Render.
+            let range = NSRange(location: hashRange.location, length: NSMaxRange(match.range) - hashRange.location)
+            tokens.append(Token(range: range, kind: kind, prefixLength: prefixLen))
         }
 
         return tokens
@@ -598,7 +608,8 @@ nonisolated public final class HighlightTokenizer {
             let prefixStr = (text as NSString).substring(with: match.range(at: 1))
             let nestingLevel = prefixStr.filter { $0 == ">" }.count
             let prefixLength = match.range(at: 1).length
-            return Token(range: match.range, kind: .blockquote,
+            let start = match.range(at: 1).location
+            return Token(range: NSRange(location: start, length: NSMaxRange(match.range) - start), kind: .blockquote,
                          prefixLength: prefixLength, nestingLevel: nestingLevel)
         }
     }

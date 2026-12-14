@@ -246,7 +246,11 @@ nonisolated public final class MarkdownRenderer {
         }
     }
 
-    private let tokenizer = HighlightTokenizer()
+    private let tokenizer: HighlightTokenizer = {
+        let tokenizer = HighlightTokenizer()
+        tokenizer.rendersParagraphMarkers = true
+        return tokenizer
+    }()
     private let styler = HighlightStyler()
     var effectiveCodeFontFamily: FontFamily { styler.effectiveCodeFontFamily }
     private let stripper = SyntaxStripper()

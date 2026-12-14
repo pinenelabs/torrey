@@ -470,7 +470,11 @@ public enum MarkdownEditing {
     /// Selection endpoints are exclusive: ending at the next line's start
     /// must not format that unselected line.
     static func selectedLineRange(in text: String, selection: NSRange) -> NSRange {
-        (text as NSString).lineRange(for: NSRange(location: selection.location, length: max(0, selection.length - 1)))
+        let ns = text as NSString
+        let first = ns.lineRange(for: NSRange(location: selection.location, length: 0))
+        guard selection.length > 0 else { return first }
+        let last = ns.lineRange(for: NSRange(location: NSMaxRange(selection) - 1, length: 0))
+        return NSUnionRange(first, last)
     }
 
     /// Preserve every authored line terminator, including mixed LF/CRLF/CR.
@@ -503,7 +507,9 @@ public enum MarkdownEditing {
         let fence = String(repeating: "`", count: max(3, longest + 1))
         let newline = lineParts(text).first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
         let trailing = lineParts(content).last?.ending.isEmpty == false ? "" : newline
-        return Change(range: range, replacement: fence + newline + content + trailing + fence + newline)
+        return Change(range: range, replacement: fence + newline + content + trailing + fence + newline,
+                      selectionAfter: NSRange(location: selection.location + fence.utf16.count + newline.utf16.count,
+                                              length: selection.length))
     }
 
     public static func togglingLinePrefix(_ prefix: String, in text: String, selection: NSRange) -> Change {
@@ -540,7 +546,12 @@ public enum MarkdownEditing {
     /// endpoint follows its own line, including partial selections and UTF-16 text.
     public static func selectionAfterLinePrefix(_ change: Change, in text: String, selection: NSRange) -> NSRange {
         let oldLines = lineParts((text as NSString).substring(with: change.range))
-        let newLines = lineParts(change.replacement)
+        var newLines = lineParts(change.replacement)
+        // Removing the last marker can leave an empty final line after a
+        // terminator. lineParts omits that zero-length line.
+        if newLines.count + 1 == oldLines.count, newLines.last?.ending.isEmpty == false {
+            newLines.append(("", ""))
+        }
         precondition(oldLines.count == newLines.count)
 
         func mapped(_ position: Int) -> Int {

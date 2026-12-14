@@ -174,6 +174,14 @@ extension MacEditorViewController: NSTextViewDelegate {
                 editRange = photoEdit.range
                 editReplacement = photoEdit.replacement
                 cursorOverride = photoEdit.cursor
+            } else if mode == .render, inlineTyping.isActive,
+                      let styled = inlineTyping.change(in: source, displayRange: affectedCharRange,
+                        sourceRange: clampedRange, replacement: replacementString,
+                        needsBodySeparator: needsFrontmatterBodySeparator(at: clampedRange.location),
+                        showingSyntax: rawEditingBlockRange != nil) {
+                editRange = styled.range
+                editReplacement = styled.replacement
+                cursorOverride = styled.selectionAfter?.location
             } else if mode == .render, replacementString == "`", let fence = MarkdownEditing.completingCodeFence(
                 in: source, selection: clampedRange, replacement: replacementString, startingAt: bodyStart
             ) {
@@ -503,6 +511,7 @@ extension MacEditorViewController: NSTextViewDelegate {
 
         guard !isBatchEditing, !textView.isChangingTextComposition, compositionSnapshot == nil else { return }
 
+        inlineTyping.selectionChanged(to: textView.selectedRange())
         if DebugSettings.shared.scrollLogging {
             let origin = scrollView.contentView.bounds.origin
             let sel = textView.selectedRange()
@@ -687,6 +696,19 @@ extension MacEditorViewController: NSTextViewDelegate {
         var photoEdit = photoBoundaryEdit(range: change.range, replacement: change.replacement, source: snapshot.source)
         if photoEdit == nil, let kept = keepingPhotoLines(range, change.replacement, in: snapshot.source) {
             photoEdit = (range, kept.replacement, range.location + kept.leading + change.replacement.utf16.count)
+        }
+        if mode == .render, photoEdit == nil, inlineTyping.isActive,
+           let styled = inlineTyping.change(in: snapshot.source, displayRange: change.range, sourceRange: range,
+                replacement: change.replacement, needsBodySeparator: needsFrontmatterBodySeparator(at: range.location),
+                showingSyntax: rawEditingBlockRange != nil), let selection = styled.selectionAfter {
+            let separator = needsFrontmatterBodySeparator(at: styled.range.location) ? "\n" : ""
+            let edit = (styled.range, separator + styled.replacement)
+            let after = snapshot.source.replacingUTF16Range(edit.0, with: edit.1)
+            applyFormattingSource(after, selection: NSRange(location: selection.location + separator.utf16.count, length: 0),
+                                  edit: edit)
+            registerFormattingUndo(snapshot.source, replacing: after, edit: edit, selection: userSelection ?? range, name: "Edit Text")
+            scrollCaretIntoViewAfterEdit()
+            return
         }
         let editRange = photoEdit?.range ?? range
         var replacement = photoEdit?.replacement ?? change.replacement

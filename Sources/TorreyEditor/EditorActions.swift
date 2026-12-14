@@ -7,6 +7,8 @@ import Foundation
     public var findNext: @MainActor () -> Void = {}
     public var findPrevious: @MainActor () -> Void = {}
     public var useSelectionForFind: @MainActor () -> Void = {}
+    /// Whether a Render typing style has been turned on at the insertion point.
+    public var isTypingStyleActive: @MainActor (String) -> Bool = { _ in false }
     public var toggleBold: @MainActor () -> Void
     public var toggleItalic: @MainActor () -> Void
     public var indent: @MainActor () -> Void

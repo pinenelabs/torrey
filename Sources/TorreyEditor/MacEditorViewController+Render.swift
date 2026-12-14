@@ -898,6 +898,7 @@ extension MacEditorViewController {
     public func toggleCheckboxOnCurrentLine() {
         guard isEditable, let textView, !textView.hasMarkedText() else { return }
 
+        if mode == .render { return formatRenderParagraphs(.prefix("- [ ] "), name: "Checklist") }
         if mode == .lists, !textView.listsEditing {
             let rows = textView.selectedListRows
             let document = listDocument(for: text)

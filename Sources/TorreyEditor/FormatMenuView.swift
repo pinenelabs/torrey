@@ -18,19 +18,10 @@ public struct FormatMenuView: View {
     /// The table (if any) enclosing the cursor. Drives the TABLE section's
     /// enabled/disabled state; nil hides nothing but disables every pill.
     var tableContext: TableContext? = nil
-    /// Render mode supports source-mapped block formatting on macOS.
     /// Table structure editing still requires a source mode.
     var isRenderMode = false
     /// Dismiss the popover after a tap.
     var dismiss: () -> Void = {}
-
-    private var blockFormattingDisabled: Bool {
-        #if os(macOS)
-        false
-        #else
-        isRenderMode
-        #endif
-    }
 
     // MARK: - Metrics
 
@@ -53,20 +44,23 @@ public struct FormatMenuView: View {
                     actions.toggleHeading(3); dismiss()
                 }
             }
-            .disabled(blockFormattingDisabled)
 
             // ── INLINE ──────────────────────────────────
             HStack(spacing: 0) {
-                FormatGridButton(systemImage: "bold", label: "Bold") {
+                FormatGridButton(systemImage: "bold", label: "Bold",
+                                 selected: actions.isTypingStyleActive("**")) {
                     actions.toggleBold(); dismiss()
                 }
-                FormatGridButton(systemImage: "italic", label: "Italic") {
+                FormatGridButton(systemImage: "italic", label: "Italic",
+                                 selected: actions.isTypingStyleActive("*")) {
                     actions.toggleItalic(); dismiss()
                 }
-                FormatGridButton(systemImage: "strikethrough", label: "Strikethrough") {
+                FormatGridButton(systemImage: "strikethrough", label: "Strikethrough",
+                                 selected: actions.isTypingStyleActive("~~")) {
                     actions.toggleStrikethrough(); dismiss()
                 }
-                FormatGridButton(systemImage: "chevron.left.forwardslash.chevron.right", label: "Inline Code") {
+                FormatGridButton(systemImage: "chevron.left.forwardslash.chevron.right", label: "Inline Code",
+                                 selected: actions.isTypingStyleActive("`")) {
                     actions.toggleInlineCode(); dismiss()
                 }
             }
@@ -88,7 +82,6 @@ public struct FormatMenuView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .disabled(blockFormattingDisabled)
 
             // ── INDENT ──────────────────────────────────
             HStack(spacing: 0) {
@@ -100,7 +93,6 @@ public struct FormatMenuView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .disabled(blockFormattingDisabled)
 
             // ── BLOCKS ──────────────────────────────────
             SectionHeader("BLOCKS")
@@ -112,7 +104,6 @@ public struct FormatMenuView: View {
                     actions.insertCodeBlock(); dismiss()
                 }
             }
-            .disabled(blockFormattingDisabled)
 
             // ── TABLE ──────────────────────────────────
             SectionHeader("TABLE")
@@ -146,7 +137,11 @@ public struct FormatMenuView: View {
             }
         }
         .padding()
+        #if os(iOS)
+        .frame(idealWidth: 340, maxWidth: 420)
+        #else
         .frame(width: 280)
+        #endif
     }
 }
 
@@ -182,6 +177,8 @@ private struct FormatPillButton: View {
             Text(title)
                 .font(.subheadline)
                 .fontWeight(.semibold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
         }
@@ -196,6 +193,7 @@ private struct FormatPillButton: View {
 private struct FormatGridButton: View {
     let systemImage: String
     let label: String
+    var selected = false
     let action: () -> Void
 
     var body: some View {
@@ -205,14 +203,17 @@ private struct FormatGridButton: View {
                 .fontWeight(.medium)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background(selected ? Color.accentColor.opacity(0.25) : Color.clear)
         #if os(iOS)
         .background(Color(.secondarySystemFill))
         #else
         .background(Color(.controlBackgroundColor))
         #endif
         .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

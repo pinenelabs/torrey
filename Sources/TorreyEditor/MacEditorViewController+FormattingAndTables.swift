@@ -47,6 +47,7 @@ extension MacEditorViewController {
             guard before.utf16.prefix(hiddenFrontmatterLength).elementsEqual(after.utf16.prefix(hiddenFrontmatterLength)) else { return false }
         }
         guard !MarkdownEditing.sameText(before, after) else { return false }
+        inlineTyping = .init()
         textView.breakUndoCoalescing()
         let undo = textView.undoManager
         undo?.beginUndoGrouping()
@@ -91,6 +92,7 @@ extension MacEditorViewController {
             guard target.sourceRevision == revisions.current, let previous = step.restoring(target.text) else { return }
             let currentSelection = target.mode.usesRenderedText
                 ? target.sourceRange(fromRendered: target.textView.selectedRange()) : target.textView.selectedRange()
+            target.inlineTyping = .init()
             target.applyFormattingSource(previous, selection: selection, edit: step.edit)
             // The source is again exactly the one `restored` named.
             target.sourceRevision = revisions.restored
@@ -113,6 +115,7 @@ extension MacEditorViewController {
             guard MarkdownEditing.sameText(target.text, current) else { return }
             let currentSelection = target.mode.usesRenderedText
                 ? target.sourceRange(fromRendered: target.textView.selectedRange()) : target.textView.selectedRange()
+            target.inlineTyping = .init()
             target.applyFormattingSource(previous, selection: selection)
             target.registerLegacyFormattingUndo(current, replacing: previous, selection: currentSelection, name: name)
         }
@@ -277,6 +280,14 @@ extension MacEditorViewController {
             return
         }
         let selection = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
+        if mode == .render {
+            if textView.selectedRange().length == 0 {
+                inlineTyping.toggle(wrapper, atRenderedCaret: textView.selectedRange().location)
+            } else if let change = MarkdownEditing.formattingInlineSelection(wrapper, in: text, selection: selection) {
+                applyFormattingChange(change, selection: change.selectionAfter ?? selection, name: Self.undoActionName(forWrapper: wrapper))
+            }
+            return
+        }
         let action = InputRules.toggleWrapper(wrapper, in: text, selection: selection)
         applyFormattingChange(.init(range: action.replaceRange, replacement: action.replacement),
                               selection: action.selectionAfter, name: Self.undoActionName(forWrapper: wrapper))
@@ -294,8 +305,20 @@ extension MacEditorViewController {
                               selection: NSRange(location: cursor, length: 0), name: "Insert Link")
     }
 
+    func formatRenderParagraphs(_ format: MarkdownEditing.ParagraphFormat, name: String) {
+        guard isEditable, let textView, !textView.hasMarkedText() else { return }
+        let selection = sourceRange(fromRendered: textView.selectedRange())
+        let change = MarkdownEditing.formattingParagraphs(format, in: text, selection: selection,
+            needsBodySeparator: needsFrontmatterBodySeparator(at: selection.location))
+        if applyFormattingChange(change, selection: change.selectionAfter ?? selection, name: name),
+           selection.length == 0 {
+            scrollCaretIntoViewAfterEdit(followImmediately: true)
+        }
+    }
+
     /// Indent all lines intersecting the current selection by `tabWidth` spaces.
     public func indentLines() {
+        if mode == .render { return formatRenderParagraphs(.indent(width: tabWidth), name: "Indent") }
         transformSelectedLines(name: "Indent") { lines in
             lines.map { String(repeating: " ", count: self.tabWidth) + $0 }
         }
@@ -303,6 +326,7 @@ extension MacEditorViewController {
 
     /// Outdent all selected lines by up to `tabWidth` spaces.
     public func outdentLines() {
+        if mode == .render { return formatRenderParagraphs(.outdent(width: tabWidth), name: "Outdent") }
         transformSelectedLines(name: "Outdent") { lines in
             lines.map { String($0.dropFirst(min($0.prefix(while: { $0 == " " }).count, self.tabWidth))) }
         }
@@ -330,7 +354,9 @@ extension MacEditorViewController {
         }
         guard mode != .lists, isEditable, let textView, !textView.hasMarkedText(), (1...6).contains(level) else { return }
         let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let change = MarkdownEditing.togglingLinePrefix(String(repeating: "#", count: level) + " ", in: text, selection: selected)
+        let prefix = String(repeating: "#", count: level) + " "
+        if mode == .render { return formatRenderParagraphs(.prefix(prefix), name: "Heading") }
+        let change = MarkdownEditing.togglingLinePrefix(prefix, in: text, selection: selected)
         applyFormattingChange(change,
                               selection: MarkdownEditing.selectionAfterLinePrefix(change, in: text, selection: selected),
                               name: "Heading")
@@ -338,6 +364,7 @@ extension MacEditorViewController {
 
     /// Toggle a blockquote prefix on each selected line.
     public func toggleBlockquote() {
+        if mode == .render { return formatRenderParagraphs(.prefix("> "), name: "Blockquote") }
         guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
         let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
         let change = MarkdownEditing.togglingLinePrefix("> ", in: text, selection: selected)
@@ -348,6 +375,7 @@ extension MacEditorViewController {
 
     /// Toggle a blockquote prefix on all lines intersecting the selection.
     public func toggleBlockquoteLines() {
+        if mode == .render { return formatRenderParagraphs(.prefix("> "), name: "Blockquote") }
         transformSelectedLines(name: "Blockquote") { lines in
             let allQuoted = lines.filter { !$0.isEmpty }.allSatisfy { $0.hasPrefix("> ") }
             return lines.map { line in
@@ -358,6 +386,7 @@ extension MacEditorViewController {
 
     /// Toggle list formatting on every line touched by the selection.
     func toggleListPrefix(_ prefix: String, name: String) {
+        if mode == .render { return formatRenderParagraphs(.prefix(prefix), name: name) }
         if mode == .lists {
             setListTypes(textView.selectedListRows, to: prefix == "- " ? .bulleted : .numbered)
             return
@@ -374,19 +403,11 @@ extension MacEditorViewController {
 
     /// Insert a fenced code block or wrap the selection in one.
     public func insertCodeBlock() {
+        if mode == .render { return formatRenderParagraphs(.codeBlock, name: "Insert Code Block") }
         guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
         let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
         let change = MarkdownEditing.fencedBlock(in: text, selection: selected)
-        let parts = MarkdownEditing.lineParts(change.replacement)
-        let opening = parts.prefix(while: { !$0.body.hasPrefix("```") })
-        let leading = opening.reduce(0) { $0 + $1.body.utf16.count + $1.ending.utf16.count }
-        let fence = parts[opening.count]
-        let contentStart = leading + fence.body.utf16.count + fence.ending.utf16.count
-        let selection = NSRange(location: selected.location + contentStart, length: selected.length)
-        if applyFormattingChange(change, selection: selection, name: "Insert Code Block"),
-           mode == .render, selection.length == 0 {
-            scrollCaretIntoViewAfterEdit(followImmediately: true)
-        }
+        applyFormattingChange(change, selection: change.selectionAfter ?? selected, name: "Insert Code Block")
     }
 
     // MARK: - List Auto-Continuation Helpers
