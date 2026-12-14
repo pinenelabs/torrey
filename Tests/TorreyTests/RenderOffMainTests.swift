@@ -28,7 +28,7 @@ final class RenderOffMainTests: XCTestCase {
         | --- | ---: |
         | [link](https://example.com "Title") | `code` |
 
-        > Quote with **bold** and <me@mail.com>
+        > Quote with **bold** and <me@foo.test>
         > > nested ![photo](p.png) www.example.org
 
         - [ ] open task ☐\u{FE0E} ❤️

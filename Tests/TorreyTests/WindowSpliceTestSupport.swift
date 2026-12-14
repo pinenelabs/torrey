@@ -69,7 +69,7 @@ enum WindowSpliceCorpus {
         "Para\n\n- last item",
         "> quote\n> more\nlazy\n\n> > nested\n\nPara",
         "A **bold** and *it* and ~~gone~~ and ***both***.\n\n_under_ __score__",
-        "Visit https://example.com/a now or www.example.org.\n\n<https://x.com> and <me@x.com>",
+        "Visit https://example.com/a now or www.example.org.\n\n<https://x.com> and <a@x.test>",
         "1. one\n2) two\n   continued\n10. ten\n\n- [x] done\n- [X] Done\n* [ ] todo",
         "# H1\n## H2 ##\n###### H6\n####### seven\n\nText",
         "Para\n2. not a list\n\nNext",

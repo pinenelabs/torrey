@@ -1,0 +1,107 @@
+# Integrating Torrey
+
+The document is a Markdown `String`. Text displays it as plain text, Highlight styles the source, Render hides syntax, and Lists presents editable rows. Store the source when saving. Attributed text, decoration ranges and position maps belong to a particular rendering of that source.
+
+## AppKit
+
+Load the controller’s view before setting its text.
+
+```swift
+#if os(macOS)
+import AppKit
+import TorreyEditor
+
+@MainActor
+func makeEditor(source: String, onChange: @escaping (String) -> Void) -> MacEditorViewController {
+    let editor = MacEditorViewController()
+    editor.loadViewIfNeeded()
+    editor.applyEditorSettings(EditorSettings())
+    editor.text = source
+    editor.setMode(.highlight)
+    editor.onTextChange = onChange // receives the full source after each edit
+    return editor
+}
+#endif
+```
+
+Do not set `text` synchronously from inside `onTextChange`.
+
+Use `onSourceSelectionChange` for UTF-16 selections, `onEditRejected` for edits the editor cannot represent in Markdown, and `captureViewState()` and `restoreViewState(_:)` to preserve a document’s viewport. Access the controller from SwiftUI through `MarkdownEditorView`’s `ready` closure.
+
+## Appearance and preferences
+
+| Entry point | Initial Markdown theme | Body font | Join soft line breaks |
+| --- | --- | --- | --- |
+| `MarkdownRenderer` | Default | SF Mono, 16 pt | Yes |
+| `MacEditorViewController` before settings | Default | SF Mono, 16 pt | Yes |
+| `MarkdownEditorView` without settings | Default | SF, 16 pt | Yes |
+| Fresh `EditorSettings` | Preview | SF Mono, 12 pt | No |
+| Quick Look presets | Torrey | SF, 13 pt on Mac and 16 pt on iOS | No |
+
+The SwiftUI wrapper starts with frontmatter recognition off. A bare controller and renderer recognize frontmatter. Applying editor settings changes typography, theme and paragraph flow. It leaves frontmatter recognition alone.
+
+`HighlightStyler` starts with `DefaultMarkdownStyle`. Set the renderer or styler’s `style` to any `MarkdownStyle`. The editor’s `MarkdownTheme` choices are Torrey, Default, GitHub and Preview. Pass `defaultMarkdownTheme:` to `EditorSettings` to choose the initial theme. A valid saved selection wins. The separate `theme` preference controls light and dark appearance.
+
+`EditorSettings` writes unprefixed keys such as `fontSize`, `theme` and `markdownTheme` to the supplied `UserDefaults` store. It uses `.standard` by default. Pass a dedicated suite to avoid collisions. The size control’s Reset Size action sets 16 pt.
+
+`DebugSettings.shared` is a process-wide diagnostic interface. It reads and writes `debug_` keys in `UserDefaults.standard` even when editor settings use a separate suite. Its switches can change scroll handling, highlighting and Lists layout across windows. Leave logging off for normal editing. When enabled, it prints to standard output and retains up to 500 lines in memory.
+
+Torrey includes no font files. The stock pickers include optional faces such as Spot Mono and Founders Grotesque. Optional `FontFamily` cases look up installed or host-registered faces by PostScript name and fall back to a system font. Register any fonts you supply before rendering. Pass `fontChoices` and `monospaceFontChoices` to `EditorPreferencesView` to tailor the pickers to available faces.
+
+## Images and links
+
+The Mac editor defaults to literal image source. Enable `imagesEnabled` and supply an authorization callback (`allowsImage` in SwiftUI or `imageDestinationAllowed` in AppKit) and an `imageProvider`. Use the reference-based callbacks when you need the full expression. An explicit `imagePresentation` takes precedence over `imagesEnabled`. When cached images change, increment `imageRevision` or call `refreshImages()`.
+
+`linkResolver` can map links and wikilinks to URLs. Returning `nil` for a standard link leaves its original URL in place. On Mac, handle clicks in `onOpenLink` and return `true` to consume a click, including when declining to open the URL. Returning `false` allows the default open action.
+
+When footnotes are enabled (`recognizesFootnotes`, off by default), rendered footnote markers carry `.link` attributes whose URL scheme is `torrey-footnote`. The macOS editor handles these itself. If you display a `RenderResult` in your own view, treat that scheme as internal navigation rather than opening it, or set `linksFootnotes = false` on the renderer.
+
+## Incremental editing and undo
+
+The Mac editor updates a local range when it can verify that the rest of the display stays unchanged. UIKit hosts using the default image markers can initialize `IncrementalRender` from a full render. After committed input, pass the updated source, the previous display string and the live text storage string to `edit`. Apply the returned replacement in the live storage and restore the selection through the updated position map. Rebuild from a full render when `edit` returns `nil` or the rendering settings change. Leave marked text under the keyboard's control until composition ends.
+
+`SourceUndoStep` stores the changed text in UTF-16 source coordinates. A host keeps its own selection and document revision with each step, checks the revision before calling `restoring`, and uses `inverse` for redo. Supply the individual edits for a sparse operation such as Replace All so unchanged text between matches stays out of history.
+
+## Formatting in Render
+
+With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. With a selection, each affected line gets its own inline delimiters.
+
+Titles, checklists, quotes, lists, indentation and code blocks apply to the current source line or every line touched by a selection. A selection ending at the start of the next line excludes it. Render defaults to two spaces per indent because four leading spaces can start a Markdown code block. Table structure editing still requires Text or Highlight.
+
+The Mac editor handles these actions directly. UIKit hosts can use `RenderInlineTyping` for committed text, `MarkdownEditing.formattingInlineSelection` for selected content and `MarkdownEditing.formattingParagraphs` for block edits. Restore each edit’s `selectionAfter` through the new position map.
+
+## Images in rendered output
+
+`MarkdownRenderer.render` takes an `imageRendering` closure that chooses, for each reference, among `.marker` (the default linked marker), `.source` (the authored expression stays visible) and `.placeholder` (one U+FFFC character where your attachment goes).
+
+```swift
+import Torrey
+
+func renderWithPhotoSlots(_ source: String) -> MarkdownRenderer.RenderResult {
+    let renderer = MarkdownRenderer()
+    return renderer.render(source, imageRendering: { reference in
+        reference.isTopLevelImageLine ? .placeholder : .source
+    })
+}
+```
+
+`result.images` pairs each reference with its rendered range. Adding an attachment attribute at a placeholder does not change the string length, so the position map and decoration ranges stay valid.
+
+## Threading
+
+`MarkdownRenderer`, `HighlightTokenizer`, `HighlightStyler` and `SyntaxStripper` are not tied to the main actor. A renderer keeps mutable state, so use each instance from one thread at a time and give concurrent renders their own. On macOS, set `renderer.appearance` when rendering off the main thread so dynamic colors resolve as they would on it. The macOS editor controller and the SwiftUI views are main-actor types.
+
+## Parser scope and limits
+
+Torrey recognizes ATX headings (H1 to H6), bold, italic, bold italic, strikethrough, inline code (including multi-backtick spans), fenced code blocks, ordered and unordered lists, task items, blockquotes (nested), inline links, angle-bracket and bare autolinks, images, GitHub Flavored Markdown tables, thematic breaks, and YAML (`---`) or TOML (`+++`) frontmatter at the start of a document. Footnotes, `[[wikilinks]]` and Obsidian-style `![[embeds]]` are recognized only when enabled.
+
+- Styling uses a regular-expression tokenizer. It follows CommonMark where it can (for example the intra-word underscore rule) but escape and nesting edge cases can differ from a reference implementation. Setext headings are not styled as headings.
+- Code and HTML ranges come from swift-markdown, and the tokenizer does not match inside them, so image-like or emphasis-like text in code stays literal. HTML is never interpreted.
+- Image references come from swift-markdown's CommonMark and GFM parser. `MarkdownImageReference.destination` is unwrapped and Markdown-unescaped, but percent escapes are left for the host to decode exactly once. `sourceRange` is in UTF-16 offsets of the unmodified input. Recognition performs no file system access, remote loading or normalization of the source.
+- Image source positions are repaired after parsing. When a reference cannot be matched unambiguously it is omitted from the results rather than given another image's range. The regression fixtures cover known ambiguities.
+- `isStandalone` means a top-level paragraph of images, each on its own line. `isTopLevelImageLine` also accepts an image on its own line beside prose in the same top-level paragraph. Images in sentences, lists, quotes, links and tables are neither.
+- Frontmatter detection (`MarkdownFrontmatter.range(in:)`) is shared by the tokenizer, renderer and syntax queries. If you render a body whose metadata you already removed, set `recognizesFrontmatter = false` on the renderer and pass `recognizesFrontmatter: false` to direct tokenizer, parser and stripper calls, so a leading thematic break is not read as metadata.
+
+## Testing
+
+Run `swift test` from the package root on macOS. The suite uses XCTest and Swift Testing. Timing, memory and exhaustive comparison cases use opt-in environment variables described in their test files. The standard suite needs no custom fonts or external documents. An optional benchmark reads the ignored `EOF-benchmark-input.txt` file.

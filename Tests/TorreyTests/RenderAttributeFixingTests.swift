@@ -211,7 +211,7 @@ final class RenderAttributeFixingTests: XCTestCase {
     /// line break, takes a different face on a second fix.
     func testMatchesTextStorageSchedule() {
         let sources = [
-            "Write to <me@mail.com>\u{FE0E} today", "See [docs](https://x.y)\u{FE0E} now and www.site.org\u{FE0E}.",
+            "Write to <me@foo.test>\u{FE0E} today", "See [docs](https://x.y)\u{FE0E} now and www.site.org\u{FE0E}.",
             "- [x] done\n\u{FE0E} next", "- [ ] open \u{2500}\u{FE0E} box ☐\u{FE0E}\n- [x] b\u{2028}c m\u{FE0E}\n\nplain ❤️ 👍🏽 日本語",
             "# Title \u{FE0E}\n\n> quote [l](u) \u{FE0E}\n\n1. one `code`\u{FE0E}\n   - [x] nested **bold**\u{FE0E}\n",
             "| a | b |\n| --- | --- |\n| [x](y)\u{FE0E} | e\u{301} |\n\n---\n\n```\ncode \u{FE0E}\n```"
@@ -246,7 +246,7 @@ final class RenderAttributeFixingTests: XCTestCase {
     /// A block renders the same in a small document and at the end of one past
     /// 64K UTF-16 units, where a text storage switched to lazy fixing.
     func testRenderingDoesNotDependOnDocumentSize() {
-        let block = "- [x] done \u{FE0E} with <me@mail.com>\u{FE0E} and a ☐\u{FE0E} box\n- [ ] open m\u{FE0E}\n\nSee [docs](https://x.y)\u{FE0E}.\n"
+        let block = "- [x] done \u{FE0E} with <me@foo.test>\u{FE0E} and a ☐\u{FE0E} box\n- [ ] open m\u{FE0E}\n\nSee [docs](https://x.y)\u{FE0E}.\n"
         let filler = String(repeating: "Plain prose line number with *some* emphasis.\n\n", count: 1500)
         XCTAssertGreaterThan(filler.utf16.count, 65_536)
         let small = MarkdownRenderer().render("Intro.\n\n" + block).attributedString

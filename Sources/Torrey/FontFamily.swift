@@ -58,12 +58,12 @@ nonisolated public enum FontFamily: String, CaseIterable, Identifiable, Sendable
     }
 
     #if canImport(UIKit)
-    /// Resolves the family by PostScript name, falling back to the system monospaced font.
+    /// Resolves the family by PostScript name, falling back to a system font with matching proportional or monospaced spacing.
     public func font(ofSize size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
         resolvedFont(ofSize: size, weight: weight)
     }
     #elseif canImport(AppKit)
-    /// Resolves the family by PostScript name, falling back to the system monospaced font.
+    /// Resolves the family by PostScript name, falling back to a system font with matching proportional or monospaced spacing.
     public func font(ofSize size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
         resolvedFont(ofSize: size, weight: weight)
     }

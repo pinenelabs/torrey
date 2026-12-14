@@ -156,7 +156,7 @@ nonisolated public final class HighlightTokenizer {
             options: []
         )
 
-        // Angle-bracket autolinks: <https://url> or <user@host.com>
+        // Angle-bracket autolinks: <https://url> or <user@example.com>
         angleBracketLinkRegex = try! NSRegularExpression(
             pattern: "<(https?://[^>\\s]+|[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)>",
             options: []

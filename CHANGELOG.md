@@ -2,9 +2,12 @@
 
 ## 0.1.0
 
-Initial release.
+First release for macOS 26 and iOS 26, built with Swift 6.2.
 
-- Three library products: `TorreySyntax` (structural parsing on top of swift-markdown), `Torrey` (tokenizing, styling, rendering and source/rendered position mapping) and `TorreyEditor` (editing models for macOS and iOS, and a TextKit 2 editor for macOS).
-- Four presentations of one Markdown source string: Text, Highlight, Render and Lists.
-- Four built-in themes: Torrey, Default, GitHub and Preview.
-- Opt-in recognition of footnotes, wikilinks and Obsidian-style image embeds.
+- Query titles, links, images, frontmatter and literal ranges with `TorreySyntax`.
+- Highlight or render Markdown with `Torrey`. Map UTF-16 offsets between source and display and choose from four built-in themes or supply a custom style.
+- Use `TorreyEditor` for source-based editing, undo, lists and tables on both platforms. Embed its TextKit 2 editor on macOS with SwiftUI or AppKit.
+- Switch between Text, Highlight, Render and Lists on Mac. Render supports inline typing styles and paragraph formatting. Local edits can update just the affected text or rows.
+- Enable footnotes, wikilinks and Obsidian-style image embeds as needed. Hosts control image access.
+
+The package requires swift-markdown and swift-cmark 0.9.x. See the [integration guide](INTEGRATION.md) for defaults and parser limits.

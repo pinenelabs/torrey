@@ -18,7 +18,8 @@ public extension Notification.Name {
 }
 
 /// Global debug flags for isolating editor scroll-jump issues.
-/// Backed by UserDefaults so values survive window/view recreation.
+/// All editors share these switches. They use `debug_` keys in `UserDefaults.standard`,
+/// independently of the store supplied to `EditorSettings`. Scroll logging is off by default.
 public final class DebugSettings: @unchecked Sendable {
     public static let shared = DebugSettings()
 

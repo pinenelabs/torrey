@@ -20,8 +20,8 @@ let package = Package(
             .product(name: "cmark-gfm", package: "swift-cmark")
         ]),
         .target(name: "Torrey", dependencies: ["TorreySyntax"]),
-        .target(name: "TorreyEditor", dependencies: ["Torrey"]),
-        .testTarget(name: "TorreyEditorTests", dependencies: ["TorreyEditor"]),
+        .target(name: "TorreyEditor", dependencies: ["Torrey", "TorreySyntax"]),
+        .testTarget(name: "TorreyEditorTests", dependencies: ["TorreyEditor", "Torrey", "TorreySyntax"]),
         .testTarget(name: "TorreyTests", dependencies: ["Torrey", "TorreySyntax"])
     ],
     swiftLanguageModes: [.v6]
