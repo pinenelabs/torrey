@@ -577,6 +577,10 @@ import Torrey
                     let (window, controller) = Self.editor(source)
                     let (referenceWindow, reference) = ListsSpliceControllerTests.editor(source)
                     editors = [(window, controller), (referenceWindow, reference)]
+                    // Exercise the system heading color, whose table tint is fixed
+                    // during rendering. Torrey's custom tint adapts at draw time.
+                    controller.markdownTheme = .default
+                    reference.markdownTheme = .default
                     controller.headerSizes = headerSizes
                     reference.headerSizes = headerSizes
                     controller.beginEditingListRow(quoteRow)
