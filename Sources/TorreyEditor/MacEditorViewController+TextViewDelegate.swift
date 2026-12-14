@@ -847,27 +847,28 @@ extension MacEditorViewController: NSTextViewDelegate {
     }
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        handleLinkClick(link, at: charIndex) { NSWorkspace.shared.open($0) }
+    }
+
+    func handleLinkClick(_ link: Any, at charIndex: Int, open: (URL) -> Void) -> Bool {
         guard mode.usesRenderedText else { return false }
-        if let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)), url.scheme == "torrey-footnote" {
+        guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else {
+            return onOpenLink != nil
+        }
+        if url.scheme == "torrey-footnote" {
             let source = currentPositionMap?.sourcePosition(fromRendered: charIndex) ?? charIndex
             _ = navigateFootnote(at: source)
             return true
         }
 
-        if let onOpenLink, let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)),
-           let payload = editorLink(atRendered: charIndex, url: url),
-           onOpenLink(payload, NSApp.currentEvent) {
-            return true
+        if let onOpenLink {
+            // A rendered URL can lack a corresponding source span. Never bypass
+            // the host's decision by opening it when we cannot form the payload.
+            guard let payload = editorLink(atRendered: charIndex, url: url) else { return true }
+            if onOpenLink(payload, NSApp.currentEvent) { return true }
         }
-        if let url = link as? URL {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        if let urlString = link as? String, let url = URL(string: urlString) {
-            NSWorkspace.shared.open(url)
-            return true
-        }
-        return false
+        open(url)
+        return true
     }
 }
 

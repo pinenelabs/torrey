@@ -119,7 +119,9 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     public var onImageReferencePreview: ((MarkdownImageReference) -> Void)?
     /// Called first when a click in Render mode lands on a rendered link (a standard link,
     /// wikilink or autolink), with the link and the click's event (read its modifier keys).
-    /// Return true when the host handled it; false opens the URL as before. Nil: as before.
+    /// Return true to consume the click or false to open the URL. With a handler
+    /// installed, clicks without a matching source span are consumed without opening.
+    /// With no handler, the editor opens the URL directly.
     public var onOpenLink: ((MarkdownEditorLink, NSEvent?) -> Bool)?
     /// Reports the rendered link under the pointer in Render mode, and nil when the pointer
     /// leaves it (or scrolling or layout moves it away). Never while a mouse button is down.

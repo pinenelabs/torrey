@@ -52,7 +52,7 @@ Torrey includes no font files. The stock pickers include optional faces such as 
 
 The Mac editor defaults to literal image source. Enable `imagesEnabled` and supply an authorization callback (`allowsImage` in SwiftUI or `imageDestinationAllowed` in AppKit) and an `imageProvider`. Use the reference-based callbacks when you need the full expression. An explicit `imagePresentation` takes precedence over `imagesEnabled`. When cached images change, increment `imageRevision` or call `refreshImages()`.
 
-`linkResolver` can map links and wikilinks to URLs. Returning `nil` for a standard link leaves its original URL in place. On Mac, handle clicks in `onOpenLink` and return `true` to consume a click, including when declining to open the URL. Returning `false` allows the default open action.
+`linkResolver` can map links and wikilinks to URLs. Returning `nil` for a standard link leaves its original URL in place. On Mac, handle clicks in `onOpenLink` and return `true` to consume a click, including when declining to open the URL. Returning `false` allows the default open action. With a handler installed, the editor consumes a click it cannot map to a source link without calling the handler or opening the URL. Without a handler, the editor opens ordinary URLs through `NSWorkspace`.
 
 When footnotes are enabled (`recognizesFootnotes`, off by default), rendered footnote markers carry `.link` attributes whose URL scheme is `torrey-footnote`. The macOS editor handles these itself. If you display a `RenderResult` in your own view, treat that scheme as internal navigation rather than opening it, or set `linksFootnotes = false` on the renderer.
 

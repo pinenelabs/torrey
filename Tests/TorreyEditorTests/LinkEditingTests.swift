@@ -207,6 +207,41 @@ final class LinkEditingTests: XCTestCase {
         XCTAssertFalse(controller.textView(view, clickedOnLink: URL(string: "https://example.com")!, at: 0))
     }
 
+    func testHostLinkPolicyWhenRenderedTextHasNoSourceSpan() throws {
+        // The tokenizer styles the escaped label but CommonMark has no inline link there.
+        let (controller, window) = editor(#"\[label](https://example.test) and [other](https://example.org)"#)
+        defer { controller.finishEditingSession(); window.close() }
+        let view = controller.listsEditor
+        var opened: [URL] = []
+        var reported: [URL] = []
+        func click(_ label: String) throws {
+            let index = (view.string as NSString).range(of: label).location
+            guard index != NSNotFound else { return XCTFail("Missing label") }
+            let value = try XCTUnwrap(view.textStorage?.attribute(.link, at: index, effectiveRange: nil))
+            XCTAssertTrue(controller.handleLinkClick(value, at: index) { opened.append($0) })
+        }
+        let unmapped = try XCTUnwrap(URL(string: "https://example.test"))
+        let mapped = try XCTUnwrap(URL(string: "https://example.org"))
+        controller.onOpenLink = { payload, _ in reported.append(payload.url); return true }
+        try click("label")
+        XCTAssertTrue(reported.isEmpty)
+        XCTAssertTrue(opened.isEmpty)
+        try click("other")
+        XCTAssertEqual(reported, [mapped])
+        XCTAssertTrue(opened.isEmpty)
+
+        controller.onOpenLink = { payload, _ in reported.append(payload.url); return false }
+        try click("label")
+        try click("other")
+        XCTAssertEqual(reported, [mapped, mapped])
+        XCTAssertEqual(opened, [mapped])
+
+        controller.onOpenLink = nil
+        try click("label")
+        try click("other")
+        XCTAssertEqual(opened, [mapped, unmapped, mapped])
+    }
+
     func testOptionClickPlacesCaretWithoutFollowing() throws {
         let source = "Read [docs](https://example.com) and [[Alex Morgan|Alex]] now"
         let (controller, window) = editor(source, resolver: Self.resolver)
