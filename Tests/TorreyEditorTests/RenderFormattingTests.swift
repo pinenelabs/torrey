@@ -43,6 +43,27 @@ final class RenderFormattingTests: XCTestCase {
         }
     }
 
+    func testOutdentCanJoinSeparateCarriageReturnAndLineFeed() {
+        let source = "A\r  \nB"
+        let all = NSRange(location: 0, length: source.utf16.count)
+        let edit = MarkdownEditing.formattingParagraphs(.outdent(width: 2), in: source, selection: all)
+        XCTAssertEqual(edit.replacement, "A\r\nB")
+        XCTAssertEqual(edit.selectionAfter, NSRange(location: 0, length: 4))
+        let caret = NSRange(location: 3, length: 0)
+        XCTAssertEqual(MarkdownEditing.selectionAfterLinePrefix(edit, in: source, selection: caret),
+                       NSRange(location: 3, length: 0))
+
+        let single = MarkdownEditing.formattingParagraphs(.outdent(width: 2), in: source, selection: caret)
+        XCTAssertEqual(single.range, NSRange(location: 2, length: 3))
+        XCTAssertEqual(single.selectionAfter, NSRange(location: 3, length: 0))
+
+        let mixed = "A\r  \n  B\r\nC\r  \n  D"
+        let selection = NSRange(location: 1, length: mixed.utf16.count - 2)
+        let several = MarkdownEditing.formattingParagraphs(.outdent(width: 2), in: mixed, selection: selection)
+        XCTAssertEqual(several.replacement, "A\r\nB\r\nC\r\nD")
+        XCTAssertEqual(several.selectionAfter, NSRange(location: 1, length: 8))
+    }
+
     func testIndentPreservesInlineAndParagraphPresentation() {
         for source in ["**One two**!", "# **One two**!", "> **One two**!"] {
             let edit = MarkdownEditing.formattingParagraphs(.indent(width: MarkdownEditing.renderIndentWidth),

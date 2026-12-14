@@ -478,7 +478,8 @@ public enum MarkdownEditing {
     }
 
     /// Preserve every authored line terminator, including mixed LF/CRLF/CR.
-    static func lineParts(_ text: String) -> [(body: String, ending: String)] {
+    static func lineParts(_ text: String, preserving original: [(body: String, ending: String)] = [])
+        -> [(body: String, ending: String)] {
         let ns = text as NSString
         if ns.length == 0 { return [("", "")] }
         var result: [(String, String)] = []
@@ -486,8 +487,17 @@ public enum MarkdownEditing {
         while offset < ns.length {
             var start = 0, end = 0, contentsEnd = 0
             ns.getLineStart(&start, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: offset, length: 0))
-            result.append((ns.substring(with: NSRange(location: start, length: contentsEnd - start)),
-                           ns.substring(with: NSRange(location: contentsEnd, length: end - contentsEnd))))
+            let body = ns.substring(with: NSRange(location: start, length: contentsEnd - start))
+            let ending = ns.substring(with: NSRange(location: contentsEnd, length: end - contentsEnd))
+            // A prefix edit can empty the line between a CR and an LF. Keep
+            // both original lines for mapping even though they now form a CRLF.
+            if ending == "\r\n", result.count + 1 < original.count,
+               original[result.count].ending == "\r", original[result.count + 1].ending == "\n" {
+                result.append((body, "\r"))
+                result.append(("", "\n"))
+            } else {
+                result.append((body, ending))
+            }
             offset = end
         }
         return result
@@ -546,23 +556,34 @@ public enum MarkdownEditing {
     /// endpoint follows its own line, including partial selections and UTF-16 text.
     public static func selectionAfterLinePrefix(_ change: Change, in text: String, selection: NSRange) -> NSRange {
         let oldLines = lineParts((text as NSString).substring(with: change.range))
-        var newLines = lineParts(change.replacement)
+        var newLines = lineParts(change.replacement, preserving: oldLines)
         // Removing the last marker can leave an empty final line after a
         // terminator. lineParts omits that zero-length line.
         if newLines.count + 1 == oldLines.count, newLines.last?.ending.isEmpty == false {
             newLines.append(("", ""))
         }
-        precondition(oldLines.count == newLines.count)
 
         func mapped(_ position: Int) -> Int {
             if position < change.range.location { return position }
             if position >= NSMaxRange(change.range) {
                 return position + change.replacement.utf16.count - change.range.length
             }
+            // A caller-supplied change that also edits line breaks has no
+            // one-to-one line mapping. Keep its interior endpoints in bounds.
+            guard oldLines.count == newLines.count else {
+                return change.range.location + change.replacement.utf16.count
+            }
             var oldStart = change.range.location
             var newStart = change.range.location
             for (old, new) in zip(oldLines, newLines) {
                 if position <= oldStart + old.body.utf16.count {
+                    // Never place a caret between the two halves of a new CRLF.
+                    if new.body.isEmpty, new.ending == "\n", newStart > 0 {
+                        let local = newStart - change.range.location
+                        let previous = local == 0 ? (text as NSString).character(at: newStart - 1)
+                            : (change.replacement as NSString).character(at: local - 1)
+                        if previous == 13 { return newStart + 1 }
+                    }
                     let offset = position - oldStart
                     guard let delta = difference(from: old.body, to: new.body), offset >= delta.range.location else {
                         return newStart + offset
