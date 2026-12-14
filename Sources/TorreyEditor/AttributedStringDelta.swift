@@ -1,5 +1,8 @@
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 /// The one replacement that turns a shown attributed string into a new one,
 /// leaving their common beginning and end alone.
@@ -8,18 +11,18 @@ import AppKit
 /// characters of it. Installing only this replacement keeps the text storage
 /// equal to the new display while TextKit keeps every paragraph it has laid
 /// out outside the change.
-nonisolated struct AttributedStringDelta {
+public nonisolated struct AttributedStringDelta {
     /// The range of the old string to replace.
-    let range: NSRange
+    public let range: NSRange
     /// The range of the new string that replaces it.
-    let replacement: NSRange
+    public let replacement: NSRange
 
     /// Nil when the strings are equal (characters and attributes).
     ///
     /// Attribute values compare with `isEqual`. Two plain image attachments
     /// are also the same when they show the same image object at the same
     /// bounds, since every render makes its attachments anew.
-    init?(from old: NSAttributedString, to new: NSAttributedString) {
+    public init?(from old: NSAttributedString, to new: NSAttributedString) {
         let oldText = old.string as NSString, newText = new.string as NSString
         let oldLength = oldText.length, newLength = newText.length
         let shorter = min(oldLength, newLength)
@@ -127,4 +130,3 @@ nonisolated struct AttributedStringDelta {
             && a.bounds == b.bounds && a.image != nil && a.image === b.image
     }
 }
-#endif

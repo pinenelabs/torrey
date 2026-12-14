@@ -4,9 +4,8 @@ import XCTest
 import Torrey
 @testable import TorreyEditor
 
-/// From 100K code units, restyles and re-renders keep the viewport by its
-/// first visible layout fragment and lay out only that fragment and the
-/// viewport, never the whole document.
+/// Restyles of large documents and mapped edits in a scrolled document
+/// keep the viewport by its first visible layout fragment.
 @MainActor final class ViewportPreservationTests: XCTestCase {
     private static let source = LargeMarkdownFixture.document(scale: 0.06)
 
@@ -98,6 +97,52 @@ import Torrey
         let visible = scrollView.documentVisibleRect
         XCTAssertTrue(visible.insetBy(dx: 0, dy: -2).contains(CGPoint(x: visible.midX, y: caret.midY)),
                       "caret \(caret) left the visible area \(visible)")
+    }
+
+    func testReturnAndTypingInMiddleBelowFullLayoutThreshold() throws {
+        let section = "## A heading\n\n" + String(repeating: "Some **bold** text wraps across lines. ", count: 7)
+            + "\n\n- [ ] An item\n\n```swift\nlet number = 42\n```\n\n"
+        let half = String(repeating: section, count: 135)
+        let source = half + "Start typing here and leave the rest of the line.\n\n" + half
+        for mode in [EditorMode.highlight, .render, .text] {
+            let (window, controller) = Self.editor(mode: mode, source: source)
+            defer { window.close(); controller.finishEditingSession() }
+            controller.showSyntaxForActiveBlock = false
+            let view = controller.listsEditor
+            XCTAssertLessThan(view.textStorage!.length, view.viewportAnchoringThreshold)
+            let scroll = try XCTUnwrap(view.enclosingScrollView)
+            window.makeKeyAndOrderFront(nil)
+            controller.goToSourceLocation(half.utf16.count + 17)
+            settle(controller)
+            let start = view.selectedRange().location
+            // A jump to a distant paragraph starts with an estimated Y.
+            // Center the measured paragraph before the first keystroke.
+            for _ in 0..<5 {
+                let caret = try XCTUnwrap(view.insertionRect(at: start))
+                if abs(caret.midY - scroll.contentView.bounds.midY) < 1 { break }
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: caret.midY - scroll.contentView.bounds.height / 2))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                settle(controller)
+            }
+            let reference = start - 10
+            func screenY() throws -> CGFloat {
+                try XCTUnwrap(view.insertionRect(at: reference)).minY - scroll.contentView.bounds.minY
+            }
+            let before = try screenY()
+            XCTAssertEqual(before, scroll.contentView.bounds.height / 2, accuracy: 30, "\(mode) before input")
+            for key in ["\n", "\n", "a", "b", "c"] {
+                if key == "\n" { view.insertNewline(nil) }
+                else { view.insertText(key, replacementRange: view.selectedRange()) }
+                controller.view.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                XCTAssertEqual(try screenY(), before, accuracy: 1, "\(mode) during input")
+                settle(controller)
+                XCTAssertEqual(try screenY(), before, accuracy: 1, "\(mode) after layout")
+                let line = try XCTUnwrap(view.insertionRect(at: view.selectedRange().location))
+                XCTAssertGreaterThanOrEqual(line.minY, scroll.documentVisibleRect.minY, "\(mode)")
+                XCTAssertLessThanOrEqual(line.maxY, scroll.documentVisibleRect.maxY, "\(mode)")
+            }
+        }
     }
 
     func testShortDocumentsStillLayOutEverything() throws {

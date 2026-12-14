@@ -78,7 +78,7 @@ extension MacEditorTextView {
     /// clamp or re-adjust the position through NSClipView.constrainBoundsRect,
     /// bypassing the adjustScroll override entirely.
     ///
-    /// For large documents and mapped changes near the bottom of a scrolled
+    /// For large documents and mapped changes anywhere in a scrolled
     /// document, keep the first visible layout fragment in place (see
     /// `restoreViewport`). Laying out the whole document
     /// costs ~0.9 s at 2 MB, and keeps every text element cached, so every
@@ -95,7 +95,7 @@ extension MacEditorTextView {
             block()
             return
         }
-        let anchors = anchorsViewport || (mapping != nil && viewportIncludesDocumentEnd)
+        let anchors = anchorsViewport || (mapping != nil && hasScrolledViewport)
         // An enclosing call keeps the viewport across the whole change.
         if anchors && anchoringDepth > 0 {
             block()
@@ -249,16 +249,12 @@ extension MacEditorTextView {
             && (enclosingScrollView?.documentView.map { isDescendant(of: $0) } ?? false)
     }
 
-    /// Even below the character threshold, a document with many short lines
-    /// can be very tall. Forcing full layout while editing its last screen
-    /// can leave the clip view beyond TextKit's next height estimate, with
-    /// a blinking caret but no text drawn. Check the pre-edit viewport range
-    /// because the frame height itself may still be an estimate.
-    private var viewportIncludesDocumentEnd: Bool {
-        guard !legacyFullLayout, let scroll = scrollViewShowingSelf,
-              scroll.contentView.bounds.minY > 0, let layout = textLayoutManager,
-              let viewport = layout.textViewportLayoutController.viewportRange else { return false }
-        return viewport.endLocation.compare(layout.documentRange.endLocation) == .orderedSame
+    /// Even below the character threshold, the height above a scrolled
+    /// viewport can be an estimate. Forcing full layout on the first edit
+    /// can move the visible lines by several screens or leave the end blank.
+    private var hasScrolledViewport: Bool {
+        !legacyFullLayout && (scrollViewShowingSelf?.contentView.bounds.minY ?? 0) > 0
+            && textLayoutManager?.textViewportLayoutController.viewportRange != nil
     }
 
     /// How a viewport anchor's offset in the text shown before a change maps
