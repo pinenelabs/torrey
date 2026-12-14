@@ -482,6 +482,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     let styler = HighlightStyler()
     let renderer = MarkdownRenderer()
     let findController = FindController()
+    var findPasteboardName: NSPasteboard.Name = .find
     var findBarView: MacFindBarView?
     public internal(set) var findState = FindState()
     public var onFindStateChange: ((FindState) -> Void)?

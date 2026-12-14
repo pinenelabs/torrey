@@ -76,6 +76,15 @@ import TorreySyntax
         NSPasteboard(name: NSPasteboard.Name("torrey-compact-\(UUID().uuidString)"))
     }
 
+    private func pastePlainText(_ text: String, into view: MacEditorTextView) {
+        let board = privatePasteboard()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString(text, forType: .string))
+        if !view.pasteMarkdown(from: board) {
+            XCTAssertTrue(view.readSelection(from: board, type: .string))
+        }
+    }
+
     private func markdownPayload(_ pasteboard: NSPasteboard) -> String {
         pasteboard.data(forType: NSPasteboard.PasteboardType("net.daringfireball.markdown"))
             .flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -296,9 +305,7 @@ import TorreySyntax
                         switch operation {
                         case "type": v.insertText(typed, replacementRange: v.selectedRange())
                         case "paste":
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(typed, forType: .string)
-                            v.paste(nil)
+                            pastePlainText(typed, into: v)
                         case "markdown": XCTAssertTrue(v.pasteMarkdown(from: markdown(typed)))
                         default:
                             v.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: selection)
@@ -737,9 +744,7 @@ import TorreySyntax
                         if markdownPaste {
                             XCTAssertTrue(v.pasteMarkdown(from: markdown("Words")))
                         } else {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString("Words", forType: .string)
-                            v.paste(nil)
+                            pastePlainText("Words", into: v)
                         }
                         v.undoManager?.endUndoGrouping()
                         let expected = before

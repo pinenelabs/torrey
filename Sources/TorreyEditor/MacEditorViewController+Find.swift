@@ -23,7 +23,7 @@ extension MacEditorViewController {
             let bar = ensureFindBarView()
             let wasVisible = findState.isVisible
             if findState.query.isEmpty,
-               let pasteboardQuery = NSPasteboard(name: .find).string(forType: .string),
+               let pasteboardQuery = NSPasteboard(name: findPasteboardName).string(forType: .string),
                !pasteboardQuery.isEmpty {
                 findState.query = pasteboardQuery
             }
@@ -267,7 +267,7 @@ extension MacEditorViewController {
 
     private func selectAllFindMatches() {
         var query = findState.query
-        if query.isEmpty, let pasteboard = NSPasteboard(name: .find).string(forType: .string), !pasteboard.isEmpty {
+        if query.isEmpty, let pasteboard = NSPasteboard(name: findPasteboardName).string(forType: .string), !pasteboard.isEmpty {
             query = pasteboard
             findState.query = query
         }
@@ -515,7 +515,7 @@ extension MacEditorViewController {
         }
 
         var query = findState.query
-        if query.isEmpty, let pasteboard = NSPasteboard(name: .find).string(forType: .string), !pasteboard.isEmpty {
+        if query.isEmpty, let pasteboard = NSPasteboard(name: findPasteboardName).string(forType: .string), !pasteboard.isEmpty {
             query = pasteboard
             findState.query = query
         }
@@ -784,7 +784,7 @@ extension MacEditorViewController {
     }
 
     private func writeFindPasteboard(_ value: String) {
-        let board = NSPasteboard(name: .find)
+        let board = NSPasteboard(name: findPasteboardName)
         board.clearContents()
         board.setString(value, forType: .string)
     }

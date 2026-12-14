@@ -26,6 +26,7 @@ final class WrappedTableEditorTests: XCTestCase {
 
     private func editor(_ source: String = document, showSyntax: Bool, width: CGFloat = 520) -> (MacEditorViewController, NSWindow) {
         let controller = MacEditorViewController()
+        usePrivateFindPasteboard(for: controller)
         controller.loadViewIfNeeded()
         controller.showSyntaxForActiveBlock = showSyntax
         controller.text = source

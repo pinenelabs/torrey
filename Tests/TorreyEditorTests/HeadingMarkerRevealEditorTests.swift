@@ -17,6 +17,7 @@ final class HeadingMarkerRevealEditorTests: XCTestCase {
     private func editor(_ source: String, mode: EditorMode = .render, showSyntax: Bool = false,
                         images: Bool = false) -> (MacEditorViewController, NSWindow) {
         let controller = MacEditorViewController()
+        usePrivateFindPasteboard(for: controller)
         controller.loadViewIfNeeded()
         controller.showSyntaxForActiveBlock = showSyntax
         if images {
@@ -331,7 +332,10 @@ final class HeadingMarkerRevealEditorTests: XCTestCase {
             view.deleteBackward(nil)
             view.moveToEndOfDocumentAndModifySelection(nil)
             XCTAssertEqual(selected(view), " Title\nTail")
-            view.cut(nil)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            XCTAssertTrue(view.copyMarkdown(to: board, cutting: true))
+            XCTAssertEqual(board.string(forType: .string), " Title\nTail")
             XCTAssertEqual(controller.text, "##", "Cut removes only what was selected")
         }
         do {

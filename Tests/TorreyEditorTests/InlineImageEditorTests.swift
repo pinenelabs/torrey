@@ -8,6 +8,7 @@ import TorreySyntax
 @MainActor final class InlineImageEditorTests: XCTestCase {
     private func editor(_ source: String) -> (MacEditorViewController, NSWindow) {
         let controller = MacEditorViewController()
+        usePrivateFindPasteboard(for: controller)
         controller.loadViewIfNeeded()
         controller.listsEditor.photoGapAnimationsEnabled = false
         controller.showStatusBar = false
@@ -1553,19 +1554,6 @@ import TorreySyntax
     private class UndoHost { var didUndo = false }
 
     func testNativeFindRangesRefreshAfterModeChangeAndExternalReload() {
-        let board = NSPasteboard(name: .find)
-        let saved = board.pasteboardItems?.map { item in
-            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
-        } ?? []
-        defer {
-            board.clearContents()
-            let items = saved.map { values in
-                let item = NSPasteboardItem()
-                for (type, data) in values { item.setData(data, forType: type) }
-                return item
-            }
-            board.writeObjects(items)
-        }
         let source = "# Heading\n\nHello **bold**\n![alt](photo.jpg)\nHello again\n"
         let (controller, window) = editor(source); defer { window.close() }
         let view = controller.listsEditor
@@ -1575,6 +1563,7 @@ import TorreySyntax
         }
         view.setSelectedRange((view.string as NSString).range(of: "Hello"))
         action(.setSearchString)
+        XCTAssertEqual(NSPasteboard(name: controller.findPasteboardName).string(forType: .string), "Hello")
         controller.setShowFind(true)
         action(.selectAll)
         XCTAssertEqual(view.selectedRanges.count, 2)

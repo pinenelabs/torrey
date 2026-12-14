@@ -15,6 +15,18 @@ import Torrey
 @testable import TorreyEditor
 import XCTest
 
+extension XCTestCase {
+    /// Keep both the query and any pre-existing system Find text out of the test.
+    @MainActor
+    func usePrivateFindPasteboard(for controller: MacEditorViewController) {
+        let name = NSPasteboard.Name("torrey-find-\(UUID().uuidString)")
+        controller.findPasteboardName = name
+        addTeardownBlock {
+            await MainActor.run { NSPasteboard(name: name).releaseGlobally() }
+        }
+    }
+}
+
 @MainActor
 final class MacFindAndReplaceTests: XCTestCase {
 
@@ -24,6 +36,7 @@ final class MacFindAndReplaceTests: XCTestCase {
         showSyntax: Bool = false
     ) -> (MacEditorViewController, NSWindow) {
         let controller = MacEditorViewController()
+        usePrivateFindPasteboard(for: controller)
         controller.loadViewIfNeeded()
         controller.showSyntaxForActiveBlock = showSyntax
         controller.text = source
