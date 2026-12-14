@@ -49,8 +49,18 @@ final class RenderFormattingTests: XCTestCase {
             XCTAssertEqual(undo.replacement, literal)
             XCTAssertEqual(undo.selectionAfter, selection)
         }
-        let fence = "```` ``` ````\n# Next"
-        XCTAssertNil(MarkdownEditing.formattingInlineSelection("`", in: fence, selection: NSRange(location: 5, length: 3)))
+    }
+
+    func testRemovingInlineCodeCannotOpenAnIndentedFence() {
+        for width in 0...3 {
+            let indent = String(repeating: " ", count: width)
+            let source = indent + "```` ``` ````\n# Next\n- item"
+            let selected = NSRange(location: width + 5, length: 3)
+            XCTAssertNil(MarkdownEditing.formattingInlineSelection("`", in: source, selection: selected))
+            let caret = NSRange(location: source.utf16.count, length: 0)
+            XCTAssertEqual(InputRules.listReturnEdit(source: source, selection: caret, kind: .paragraph)?.replacement,
+                           "\n- ")
+        }
     }
 
     func testSelectedBoldAndItalicCanBeToggledIndependently() throws {

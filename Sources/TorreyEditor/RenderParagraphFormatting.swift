@@ -119,8 +119,9 @@ extension MarkdownEditing {
             }
             let action = inlineAction(marker, in: part.body, selection: local)
             let updated = line.replacingCharacters(in: action.replaceRange, with: action.replacement)
-            // Do not expose a literal fence that would capture subsequent lines.
-            if marker == "`", FencedCodeBlock(openingAt: 0, in: updated as NSString) != nil { return nil }
+            // Use the same rule as Return, including up to three leading
+            // spaces. Exposing a literal fence would capture subsequent lines.
+            if marker == "`", isInsideFence(updated, at: updated.utf16.count) { return nil }
             var kept = action.selectionAfter
             kept.location += range.location + replacement.utf16.count
             retained = retained.map { NSUnionRange($0, kept) } ?? kept
