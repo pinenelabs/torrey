@@ -129,6 +129,26 @@ final class MacRenderFormattingTests: XCTestCase {
         return (controller, window)
     }
 
+    func testTypingLiteralBackticksDoesNotOpenAFence() {
+        let (controller, window) = editor("\n# Next")
+        defer { window.close() }
+        let view = controller.listsEditor
+        controller.goToSourceLocation(0)
+        controller.toggleMarkdownWrapper("`")
+        var typed = ""
+        for character in "``a`" {
+            typed.append(character)
+            view.insertText(String(character), replacementRange: view.selectedRange())
+            XCTAssertEqual(view.string, typed + "\nNext")
+            XCTAssertEqual(view.selectedRange(), NSRange(location: typed.utf16.count, length: 0))
+            if typed == "`" { XCTAssertEqual(controller.text, "`` ` ``\n# Next") }
+        }
+        XCTAssertEqual(controller.text, "``` ``a` ```\n# Next")
+        view.deleteBackward(nil)
+        XCTAssertEqual(view.string, "``a\nNext")
+        XCTAssertEqual(controller.text, "``` ``a ```\n# Next")
+    }
+
     func testEachInlineButtonArmsTypesAcrossSpacesAndTogglesOff() {
         for marker in ["**", "*", "~~", "`"] {
             let (c, window) = editor("# New doc\n\n")

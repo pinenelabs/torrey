@@ -590,12 +590,14 @@ final class SyntaxStripperTests: XCTestCase {
         XCTAssertEqual(closedHeading.positionMap.sourceRange(fromRendered: NSRange(location: 0, length: 1)),
                        NSRange(location: 3, length: 1))
 
-        // Inline code ```` `` ` `` ````: opening `` (0..<2) and closing `` (5..<7) stripped;
-        // kept " ` " lives at source 2..<5.
+        // Both delimiters and their padding are hidden. Only the middle
+        // backtick at source 3..<4 belongs to the displayed selection.
         let code = strip("`` ` ``")
-        XCTAssertEqual(code.cleanedText, " ` ")
-        XCTAssertEqual(code.positionMap.sourceRange(fromRendered: NSRange(location: 0, length: 3)),
-                       NSRange(location: 2, length: 3))
+        XCTAssertEqual(code.cleanedText, "`")
+        XCTAssertEqual(code.positionMap.sourceRange(fromRendered: NSRange(location: 0, length: 1)),
+                       NSRange(location: 3, length: 1))
+        XCTAssertEqual(code.positionMap.renderedPosition(fromSource: 3), 0)
+        XCTAssertEqual(code.positionMap.renderedPosition(fromSource: 4), 1)
 
         // Link `[[](https://example.com)`: opening `[` at 0 is stripped, kept `[` is at 1..<2.
         let link = strip("[[](https://example.com)")

@@ -75,8 +75,12 @@ public struct RenderInlineTyping {
         let body = text[first...last]
         var opening = ["~~", "**", "*"].filter(markers.contains).joined()
         if markers.contains("`") {
-            let longest = body.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
+            // Count literal ASCII backticks even when a combining mark follows one.
+            let longest = body.utf8.split(whereSeparator: { $0 != 0x60 }).map(\.count).max() ?? 0
             opening = String(repeating: "`", count: longest + 1)
+            // A boundary backtick would merge into the delimiter. Reversing
+            // the opening below also puts a space before the closing run.
+            if body.utf8.first == 0x60 || body.utf8.last == 0x60 { opening += " " }
         }
         return String(text[..<first]) + opening + body + String(opening.reversed()) + text[text.index(after: last)...]
     }

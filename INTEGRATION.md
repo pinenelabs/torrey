@@ -64,7 +64,7 @@ The Mac editor updates a local range when it can verify that the rest of the dis
 
 ## Formatting in Render
 
-With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. With a selection, each affected line gets its own inline delimiters.
+With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. When typed code starts or ends with a backtick, Torrey adds a space inside each delimiter to separate it from the content. Render hides those two spaces, including in existing spans with the same pattern. With a selection, each affected line gets its own inline delimiters.
 
 Titles, checklists, quotes, lists, indentation and code blocks apply to the current source line or every line touched by a selection. A selection ending at the start of the next line excludes it. Render defaults to two spaces per indent because four leading spaces can start a Markdown code block. Table structure editing still requires Text or Highlight.
 

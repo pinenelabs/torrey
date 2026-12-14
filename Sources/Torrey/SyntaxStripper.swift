@@ -502,6 +502,21 @@ nonisolated public final class SyntaxStripper {
         return edits
     }
 
+    /// Render and position mapping must remove the same delimiters. A pair
+    /// of spaces separates literal edge backticks from the enclosing runs.
+    private static func inlineCodeDelimiterWidth(_ text: String) -> Int {
+        let bytes = text.utf8
+        let ticks = bytes.prefix(while: { $0 == 0x60 }).count
+        guard ticks > 0, bytes.count >= ticks * 2,
+              bytes.suffix(ticks).allSatisfy({ $0 == 0x60 }) else { return 0 }
+        let body = bytes.dropFirst(ticks).dropLast(ticks)
+        if body.count >= 3, body.first == 0x20, body.last == 0x20,
+           body.dropFirst().first == 0x60 || body.dropLast().last == 0x60 {
+            return ticks + 1
+        }
+        return ticks
+    }
+
     /// The UTF-16 offset where kept content begins inside `original` after its
     /// leading syntax delimiter is removed by `stripSyntax(from:tokenKind:)`.
     /// Internal so the test oracle shares per-token placement rules with production.
@@ -520,11 +535,7 @@ nonisolated public final class SyntaxStripper {
             guard original.count >= 4 else { return 0 }
             return (String(original.prefix(2)) as NSString).length
         case .codeInline:
-            let openingTicks = original.prefix(while: { $0 == "`" }).count
-            guard openingTicks > 0,
-                  original.count >= openingTicks * 2,
-                  original.suffix(openingTicks).allSatisfy({ $0 == "`" }) else { return 0 }
-            return openingTicks
+            return inlineCodeDelimiterWidth(original)
         case .blockquote:
             return Pattern.quoteMarkers.firstMatch(in: original, range: full)?.range.length ?? 0
         case .link:
@@ -730,12 +741,9 @@ nonisolated public final class SyntaxStripper {
             cleaned = replacing(Pattern.italicClosing, in: cleaned, with: "")
 
         case .codeInline:
-            // Remove matching backtick runs: "`code`" / "``code``" / "```code```" → "code"
-            let openingTicks = cleaned.prefix(while: { $0 == "`" }).count
-            if openingTicks > 0,
-               cleaned.count >= openingTicks * 2,
-               cleaned.suffix(openingTicks).allSatisfy({ $0 == "`" }) {
-                cleaned = String(cleaned.dropFirst(openingTicks).dropLast(openingTicks))
+            let width = Self.inlineCodeDelimiterWidth(cleaned)
+            if width > 0 {
+                cleaned = String(decoding: cleaned.utf8.dropFirst(width).dropLast(width), as: UTF8.self)
             }
 
         case .codeBlock:

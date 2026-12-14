@@ -70,7 +70,7 @@ import XCTest
                 field.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: field.selectedRange())
                 field.insertText("に", replacementRange: NSRange(location: NSNotFound, length: 0))
             }
-            try step("composition in the hidden view") {
+            step("composition in the hidden view") {
                 view.setMarkedText("é", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
                 view.insertText("é", replacementRange: NSRange(location: NSNotFound, length: 0))
             }

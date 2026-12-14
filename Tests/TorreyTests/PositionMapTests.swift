@@ -245,6 +245,21 @@ final class PositionMapTests: XCTestCase {
         XCTAssertEqual(map.sourcePosition(fromRendered: 4), 8)
     }
 
+    func testInlineCodePaddingOnlyHidesSpacesBesideLiteralBackticks() {
+        for (source, visible, first) in [("`` ` ``", "`", 3), ("`` `a ``", "`a", 3),
+                                         ("`` a` ``", "a`", 3), ("` a `", " a ", 1),
+                                         ("``  ``", "  ", 2), ("`` a`b ``", " a`b ", 2)] {
+            let tokens = HighlightTokenizer().tokens(in: source)
+            let result = SyntaxStripper().strip(markdown: source, tokens: tokens)
+            XCTAssertEqual(result.cleanedText, visible, source)
+            for i in 0..<visible.utf16.count {
+                XCTAssertEqual(result.positionMap.sourcePosition(fromRendered: i), first + i, source)
+            }
+            XCTAssertEqual(result.positionMap.sourcePosition(fromRendered: visible.utf16.count),
+                           source.utf16.count, source)
+        }
+    }
+
     func testStripperDoubleBacktickInlineCodePositionMap() {
         let stripper = SyntaxStripper()
         let tokenizer = HighlightTokenizer()
