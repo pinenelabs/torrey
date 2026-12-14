@@ -201,6 +201,22 @@ final class MacRenderFormattingTests: XCTestCase {
         }
     }
 
+    func testSourceNavigationPreservesBothSidesOfHiddenClosingFence() {
+        let prefix = "Above\n\n```swift\nlet value = 1"
+        let suffix = "\n```\nBelow"
+        let (c, window) = editor(prefix + suffix)
+        defer { window.close() }
+        let end = prefix.utf16.count
+        for location in [end, end + 4, end] {
+            c.goToSourceLocation(location)
+            XCTAssertEqual(c.sourceInsertionLocation, location)
+        }
+        c.listsEditor.insertNewline(nil)
+        c.listsEditor.insertText("next", replacementRange: c.listsEditor.selectedRange())
+        XCTAssertEqual(c.text, prefix + "\nnext" + suffix)
+        XCTAssertEqual(c.sourceInsertionLocation, end + 5)
+    }
+
     func testEachInlineButtonArmsTypesAcrossSpacesAndTogglesOff() {
         for marker in ["**", "*", "~~", "`"] {
             let (c, window) = editor("# New doc\n\n")

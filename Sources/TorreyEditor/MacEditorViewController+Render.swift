@@ -742,7 +742,17 @@ extension MacEditorViewController {
         }
         let length = (textView.string as NSString).length
         let range = NSRange(location: min(max(0, target), length), length: 0)
+        renderedCodeCaret = nil
         textView.setSelectedRange(range)
+        // The last code line and the hidden closing fence share a stop.
+        // Preserve the side explicitly requested by source navigation.
+        if mode == .render, rawEditingBlockRange == nil,
+           let map = currentPositionMap, map.sourcePosition(fromRendered: range.location) != location,
+           map.sourcePosition(fromRendered: range.location, upstream: true) == location,
+           textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == range.location }) {
+            renderedCodeCaret = (location, range.location, false)
+            reportCaretPosition()
+        }
         textView.scrollRangeToVisible(range)
         textView.window?.makeFirstResponder(activeEditorResponder)
     }

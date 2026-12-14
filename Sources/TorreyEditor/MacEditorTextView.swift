@@ -966,11 +966,7 @@ public class MacEditorTextView: NSTextView {
                 continue
             }
             var newOrigin = clipBounds.origin
-            if rect.maxY > visibleRect.maxY {
-                newOrigin.y = rect.maxY - visibleRect.height - insets.top
-            } else if rect.minY < visibleRect.minY {
-                newOrigin.y = rect.minY - insets.top
-            }
+            newOrigin.y += CaretViewport.scrollDelta(for: rect, in: visibleRect)
             newOrigin.y = min(max(minY, newOrigin.y), maxY)
             scrollView.contentView.scroll(to: newOrigin)
             scrollView.reflectScrolledClipView(scrollView.contentView)

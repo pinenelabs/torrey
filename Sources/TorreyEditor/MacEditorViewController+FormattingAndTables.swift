@@ -92,8 +92,12 @@ extension MacEditorViewController {
             guard target.sourceRevision == revisions.current, let previous = step.restoring(target.text) else { return }
             let currentSelection = target.mode.usesRenderedText
                 ? target.sourceRange(fromRendered: target.textView.selectedRange()) : target.textView.selectedRange()
+            // Undoing a large paste can remove the entire visible viewport.
+            // Only follow a caret that was on screen before the change.
+            let follow = selection.length == 0 && target.mode != .lists && target.textView.hasVisibleInsertionPoint
             target.inlineTyping = .init()
             target.applyFormattingSource(previous, selection: selection, edit: step.edit)
+            if follow { target.scrollCaretIntoViewAfterEdit(followImmediately: true) }
             // The source is again exactly the one `restored` named.
             target.sourceRevision = revisions.restored
             target.registerFormattingUndo(step.inverse, selection: currentSelection, name: name,

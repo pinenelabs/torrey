@@ -1735,6 +1735,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         if textView.hasMarkedText() { textView.unmarkText() }
 
         let savedCursor = sourceRange(fromRendered: textView.selectedRange())
+        let followCaret = previousMode != .lists && newMode != .lists && textView.hasVisibleInsertionPoint
 
         if newMode.usesRenderedText {
             cursorPositionBeforeRender = savedCursor
@@ -1771,6 +1772,11 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             let loc = min(cursorToRestore.location, textLength)
             let len = min(cursorToRestore.length, textLength - loc)
             textView.setSelectedRange(NSRange(location: loc, length: len))
+        }
+        // Rewrapping between the anchored top line and the insertion can
+        // move an active caret out of view. Leave a reader's scroll alone.
+        if followCaret && !textView.hasVisibleInsertionPoint {
+            scrollCaretIntoViewAfterEdit(followImmediately: true)
         }
     }
 

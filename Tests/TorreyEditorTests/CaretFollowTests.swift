@@ -545,6 +545,59 @@ import XCTest
         try assertVisible(harness)
     }
 
+    func testMiddleEditsStayVisibleThroughCorrectionPasteHistoryAndModeChanges() throws {
+        let half = LargeMarkdownFixture.document(targetLength: 51_000)
+        let prefix = half + "\n\nAfter the code block "
+        let suffix = " in the middle.\n\n" + half
+        let harness = try makeEditor(.render, source: prefix + "teh" + suffix, toolbar: true)
+        defer { harness.close() }
+        let controller = harness.controller
+        controller.showSyntaxForActiveBlock = false
+        controller.recognizesFootnotes = true
+        controller.frontmatterPresentation = .collapsed
+        controller.goToSourceLocation(prefix.utf16.count + 3)
+        try settle(harness)
+        let view = harness.text
+        let history = try XCTUnwrap(view.undoManager)
+        func check(_ middle: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            try settle(harness, file: file, line: line)
+            XCTAssertTrue(controller.text.utf8.elementsEqual((prefix + middle + suffix).utf8), file: file, line: line)
+            XCTAssertEqual(controller.sourceInsertionLocation, (prefix + middle).utf16.count, file: file, line: line)
+            let caret = try XCTUnwrap(caretRect(harness), file: file, line: line)
+            let bounds = harness.scroll.contentView.bounds
+            let insets = harness.scroll.contentInsets
+            XCTAssertGreaterThan(caret.height, 0, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(caret.minY, bounds.minY + insets.top - 0.5, file: file, line: line)
+            XCTAssertLessThanOrEqual(caret.maxY, bounds.maxY - insets.bottom + 0.5, file: file, line: line)
+        }
+        let correction = NSRange(location: view.selectedRange().location - 3, length: 3)
+        view.insertText("the", replacementRange: correction)
+        try check("the")
+
+        let paste = String(repeating: " text with **emphasis** and café.\n\n", count: 650) + "Final line"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setData(Data(paste.utf8), forType: .init("net.daringfireball.markdown")))
+        XCTAssertTrue(view.pasteMarkdown(from: board))
+        try check("the" + paste)
+        history.undo()
+        try check("the")
+        history.redo()
+        try check("the" + paste)
+        for mode in modes {
+            controller.setMode(mode)
+            try check("the" + paste)
+        }
+        let burst = String(repeating: "abc\n", count: 10) + "end"
+        harness.type(burst)
+        try check("the" + paste + burst)
+        for _ in burst {
+            view.deleteBackward(nil)
+            XCTAssertTrue(view.hasVisibleInsertionPoint)
+        }
+        try check("the" + paste)
+    }
+
     func testBurstFollowsFinalCaretAndViewportRemainsStable() throws {
         for mode in modes {
             let harness = try makeEditor(mode)
