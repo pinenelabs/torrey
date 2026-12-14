@@ -34,6 +34,12 @@ When local updates are unsafe the editor falls back to a wider render. In Text, 
 
 Use a separate renderer for each concurrent render. On macOS, pin its drawing appearance when working off the main thread. The AppKit editor runs on the main actor. Some scroll adjustments use the main dispatch queue to run after AppKit’s queued layout compensation.
 
+## Preserve the native editing position
+
+Several edits can produce the same displayed text. A Return next to a hidden Markdown fence can belong inside or outside the code block. When a host supplies the original range, Torrey checks that the replacement reproduces the new UTF-16 text before using it. This keeps the input position when possible and allows for autocorrection and composition.
+
+AppKit and UIKit share the calculation for keeping the insertion line visible. Each platform handles its own layout timing. UIKit hosts own the text view and report edits and layout changes to a per-view `TextViewViewport`, so the library needs no document or keyboard controller.
+
 ## Give the host control over data access
 
 The editor shows literal image source by default. To display photos the host authorizes references and supplies decoded images. Torrey does not fetch remote images or resolve file paths. The separate Quick Look loader reads a bounded prefix of a URL supplied by the host.

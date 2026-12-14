@@ -29,17 +29,33 @@ public struct IncrementalRender {
     public mutating func edit(to source: String, editingBlockRange: NSRange?, renderer: MarkdownRenderer,
                               previousDisplay: String, currentDisplay: String)
         -> (range: NSRange, text: NSAttributedString, editsCodeBlock: Bool)? {
+        edit(to: source, editingBlockRange: editingBlockRange, renderer: renderer,
+             previousDisplay: previousDisplay, currentDisplay: currentDisplay, nativeEdit: nil)
+    }
+
+    /// Update after native input with the original UTF-16 display and source
+    /// ranges and the replacement text. Each hint must reproduce the corresponding
+    /// string exactly. Missing or stale hints fall back to the computed difference.
+    /// A nil result leaves this value unchanged and calls for a full render.
+    public mutating func edit(to source: String, editingBlockRange: NSRange?, renderer: MarkdownRenderer,
+                              previousDisplay: String, currentDisplay: String,
+                              nativeEdit: (display: NSRange, source: NSRange, replacement: String)?)
+        -> (range: NSRange, text: NSAttributedString, editsCodeBlock: Bool)? {
         guard presentation.isAuthoritative, renderer.linkResolver == nil,
               presentation.displayLength == (previousDisplay as NSString).length,
-              let change = MarkdownEditing.codeUnitDifference(from: presentation.source as NSString, to: source as NSString)
+              let delta = MarkdownEditing.codeUnitDifference(from: presentation.source as NSString, to: source as NSString)
         else { return nil }
+        let proposed = nativeEdit.map { MarkdownEditing.Change(range: $0.source, replacement: $0.replacement) }
+        let change = MarkdownEditing.verified(proposed, for: delta, from: presentation.source, to: source) ?? delta
         var next = presentation
         guard let splice = try? next.edit(change.range, replacement: change.replacement, newSource: source,
                                           rawBlock: editingBlockRange, renderer: renderer),
               splice.storageEdits.count == 1, let edit = splice.storageEdits.first else { return nil }
 
         var range = edit.range
-        if let native = MarkdownEditing.codeUnitDifference(from: previousDisplay as NSString, to: currentDisplay as NSString) {
+        if let difference = MarkdownEditing.codeUnitDifference(from: previousDisplay as NSString, to: currentDisplay as NSString) {
+            let input = nativeEdit.map { MarkdownEditing.Change(range: $0.display, replacement: $0.replacement) }
+            let native = MarkdownEditing.verified(input, for: difference, from: previousDisplay, to: currentDisplay) ?? difference
             guard native.range.location >= range.location, NSMaxRange(native.range) <= NSMaxRange(range) else { return nil }
             range.length += native.replacement.utf16.count - native.range.length
         }

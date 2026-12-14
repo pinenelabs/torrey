@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Keep a visible Mac caret on screen when undoing or redoing a large paste and switching between Text, Highlight and Render. Leave the scroll position alone when the reader has scrolled away from the caret.
+- Preserve which side of a hidden closing code fence the Mac editor targets when navigating by source offset.
+- Add `TextViewViewport` for UIKit hosts that need to keep the insertion line visible during typing, keyboard changes and reflow.
+- Add `MarkdownEditing.nativeDifference` and an overload of `IncrementalRender.edit` that accepts the original edit ranges. These disambiguate repeated line breaks around hidden Markdown. Existing calls to `edit` continue to work.
+
 ## 0.1.0
 
 First release for macOS 26 and iOS 26, built with Swift 6.2.

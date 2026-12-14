@@ -2,7 +2,7 @@ import Foundation
 import Torrey
 
 /// Source edits used by native editor adapters. Ranges are always UTF-16, while
-/// differences stop at Character boundaries to preserve composed input.
+/// `difference` stops at Character boundaries to preserve composed input.
 public enum MarkdownEditing {
     /// Whether `a` and `b` hold the same UTF-16 code units. Swift's `==` treats canonically
     /// equivalent text (`é` and `e` + U+0301) as equal; source identity must not. Two native
@@ -50,6 +50,34 @@ public enum MarkdownEditing {
             self.replacement = replacement
             self.selectionAfter = selectionAfter
         }
+    }
+
+    /// Preserve the native input range when repeated characters admit
+    /// several equivalent edits. The same display string can place a Return
+    /// on opposite sides of a hidden Markdown delimiter. Autocorrection and
+    /// composition may also replace more than the proposed input.
+    /// Returns nil for identical UTF-16 text. Otherwise, an exact proposal
+    /// takes precedence over the difference computed at Character boundaries.
+    public static func nativeDifference(from before: String, to after: String, proposed: Change?) -> Change? {
+        guard let difference = difference(from: before, to: after, preservingCodeUnits: true) else { return nil }
+        return verified(proposed, for: difference, from: before, to: after) ?? difference
+    }
+
+    static func verified(_ proposed: Change?, for difference: Change, from before: String, to after: String) -> Change? {
+        guard let proposed else { return nil }
+        if proposed.range == difference.range, sameText(proposed.replacement, difference.replacement) { return proposed }
+        let range = proposed.range
+        let length = before.utf16.count
+        guard range.location >= 0, range.location <= length, range.length >= 0, range.length <= length - range.location,
+              length - range.length + proposed.replacement.utf16.count == after.utf16.count,
+              !splitsSurrogatePair(at: range.location, in: before as NSString),
+              !splitsSurrogatePair(at: NSMaxRange(range), in: before as NSString),
+              sameText(before.replacingUTF16Range(range, with: proposed.replacement), after) else { return nil }
+        return proposed
+    }
+
+    private static func splitsSurrogatePair(at offset: Int, in text: NSString) -> Bool {
+        offset > 0 && offset < text.length && UTF16.isTrailSurrogate(text.character(at: offset))
     }
 
     /// The change from `before` to `after` at Character boundaries. By default,

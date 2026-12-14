@@ -58,9 +58,20 @@ When footnotes are enabled (`recognizesFootnotes`, off by default), rendered foo
 
 ## Incremental editing and undo
 
-The Mac editor updates a local range when it can verify that the rest of the display stays unchanged. UIKit hosts using the default image markers can initialize `IncrementalRender` from a full render. After committed input, pass the updated source, the previous display string and the live text storage string to `edit`. Apply the returned replacement in the live storage and restore the selection through the updated position map. Rebuild from a full render when `edit` returns `nil` or the rendering settings change. Leave marked text under the keyboard's control until composition ends.
+The Mac editor updates a local range when it can verify that the rest of the display stays unchanged. UIKit hosts using the default image markers can initialize `IncrementalRender` from a full render. Leave marked text under the keyboard’s control until composition ends.
+
+1. Before native input, capture the proposed display range and replacement if available. Use UTF-16 offsets. A direct insertion can skip the delegate’s pre-edit callback.
+2. After input, call `MarkdownEditing.nativeDifference(from:to:proposed:)` with the previous and current display strings. Pass the proposed `MarkdownEditing.Change` or `nil`. In a run of identical line breaks, the original range tells you which side of a hidden delimiter received the Return. An invalid proposal falls back to the actual difference. Identical text returns `nil`.
+3. Map the change to the source with the previous position map and update the Markdown. Call `IncrementalRender.edit` with the updated source, previous display string and live text storage string. If you know the original ranges, pass `nativeEdit: (display: displayRange, source: sourceRange, replacement: text)`. Torrey verifies each range against the corresponding text. You can still call the original overload without a hint.
+4. Apply the returned replacement to the live storage and restore the selection through the updated position map. Rebuild from a full render when `edit` returns `nil` or the rendering settings change.
 
 `SourceUndoStep` stores the changed text in UTF-16 source coordinates. A host keeps its own selection and document revision with each step, checks the revision before calling `restoring`, and uses `inverse` for redo. Supply the individual edits for a sparse operation such as Replace All so unchanged text between matches stays out of history.
+
+## UIKit viewport
+
+Keep one `TextViewViewport` per `UITextView` on the main actor. Call `typingAnchor(in:atInsertion:)` before UIKit edits the text. Set `atInsertion` to `true` for a single typed character. Use the default for deletion, paste or autocorrection. After the edit, call `revealCaret(in:preserving:)` with the anchor only if its display position survived the change. Otherwise call `revealCaret(in:)`.
+
+Before a keyboard or display-mode change, capture `visibleCaretOffset(in:)`. If it returns a value, pass that value to `preserveCaret(in:at:)` after laying out the new presentation. In your text view’s `layoutSubviews()`, call `super.layoutSubviews()` first, then `didLayout(_:)` when scrolling is allowed. This lets the viewport correct later layout changes while respecting a user’s drag or a new selection.
 
 ## Formatting in Render
 
