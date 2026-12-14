@@ -167,6 +167,8 @@ final class HighlightStylerEquivalenceTests: XCTestCase {
     /// location: a later token that starts earlier still wins its keys.
     func testLaterTokenWinsOverlapEvenWhenItStartsEarlier() {
         let styler = HighlightStyler()
+        // This overlap needs a theme where bold writes an explicit foreground color.
+        styler.style = DefaultMarkdownStyle()
         let string = NSMutableAttributedString(string: "abcdefghijklmnop")
         let bold = Token(range: NSRange(location: 5, length: 10), kind: .bold)
         let link = Token(range: NSRange(location: 0, length: 10), kind: .link)

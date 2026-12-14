@@ -337,7 +337,8 @@ final class WikiLinkEditorTests: XCTestCase {
         controller.loadViewIfNeeded()
         defer { controller.finishEditingSession() }
 
-        // Default-off: matches AppKit's default `linkTextAttributes` (includes foregroundColor / underlineStyle).
+        // The Default theme uses AppKit's link attributes when wikilinks are off.
+        controller.markdownTheme = .default
         XCTAssertEqual(controller.listsEditor.linkTextAttributes?.count, defaultAttrs?.count)
         XCTAssertNotNil(controller.listsEditor.linkTextAttributes?[.foregroundColor])
 

@@ -169,6 +169,21 @@ final class FeatureInteractionTests: XCTestCase {
         XCTAssertEqual(lists.rows.count, 4, "each paragraph line is its own Lists row")
     }
 
+    func testInitialThemeAndExplicitDefaultReachAllEditorLayers() {
+        let controller = MacEditorViewController()
+        controller.loadViewIfNeeded()
+        defer { controller.finishEditingSession() }
+        XCTAssertEqual(controller.markdownTheme, .torrey)
+        XCTAssertTrue(controller.styler.style is TorreyMarkdownStyle)
+        XCTAssertTrue(controller.renderer.style is TorreyMarkdownStyle)
+        XCTAssertTrue(controller.listsEditor.markdownStyle is TorreyMarkdownStyle)
+
+        controller.markdownTheme = .default
+        XCTAssertTrue(controller.styler.style is DefaultMarkdownStyle)
+        XCTAssertTrue(controller.renderer.style is DefaultMarkdownStyle)
+        XCTAssertTrue(controller.listsEditor.markdownStyle is DefaultMarkdownStyle)
+    }
+
     // The theme and the link settings each recompute the text view's link
     // attributes from both; neither restores a cached copy over the other.
     func testThemeAndLinkSettingsComposeTheTextViewsLinkAttributes() {

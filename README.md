@@ -68,11 +68,11 @@ For a document list, extract a plain-text title from the first line.
 import TorreySyntax
 
 func title(for source: String) -> String {
-    MarkdownFirstLine.text(in: source)
+    TorreySyntax.MarkdownFirstLine.text(in: source)
 }
 ```
 
-For a preview, render to an attributed string. The result also carries layout information for checkboxes, tables and blockquotes. Use the position map to take a click in the preview back to the source.
+For a preview, render to an attributed string with the built-in Torrey theme. The result also carries layout information for checkboxes, tables and blockquotes. Use the position map to take a click in the preview back to the source.
 
 ```swift
 import Torrey
@@ -80,7 +80,6 @@ import Torrey
 func preview(_ source: String) -> MarkdownRenderer.RenderResult {
     let renderer = MarkdownRenderer()
     renderer.fontFamily = .sf
-    renderer.style = TorreyMarkdownStyle()
     return renderer.render(source)
 }
 

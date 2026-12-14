@@ -191,7 +191,7 @@ public class MacEditorTextView: NSTextView {
     static let systemLinkTextAttributes = NSTextView().linkTextAttributes
 
     /// Theme for code panels, quote lines, and link presentation.
-    public var markdownStyle: any MarkdownStyle = DefaultMarkdownStyle() {
+    public var markdownStyle: any MarkdownStyle = TorreyMarkdownStyle() {
         didSet {
             updateLinkTextAttributes()
             needsLayout = true

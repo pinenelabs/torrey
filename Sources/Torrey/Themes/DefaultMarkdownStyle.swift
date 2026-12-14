@@ -4,7 +4,7 @@ import UIKit
 import AppKit
 #endif
 
-/// The default theme. Multipliers give these heading sizes at
+/// The theme named Default, available as an explicit alternative to Torrey. Multipliers give these heading sizes at
 /// `baseFontSize == 16` (28 / 24 / 20 / 18 / 16 / 14 pt) while scaling
 /// proportionally at other base sizes.
 nonisolated public struct DefaultMarkdownStyle: MarkdownStyle {

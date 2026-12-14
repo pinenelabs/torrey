@@ -37,7 +37,7 @@ nonisolated public final class HighlightStyler {
     // MARK: - Configurable Properties
 
     /// Theme controlling heading-size ramp and accent colors.
-    public var style: any MarkdownStyle = DefaultMarkdownStyle()
+    public var style: any MarkdownStyle = TorreyMarkdownStyle()
 
     /// Base font size for body text. Heading sizes scale relative to this.
     public var baseFontSize: CGFloat = 16

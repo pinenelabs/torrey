@@ -895,7 +895,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     }
 
     /// Markdown theme
-    public var markdownTheme: MarkdownTheme = .default {
+    public var markdownTheme: MarkdownTheme = .torrey {
         didSet {
             guard markdownTheme != oldValue else { return }
             let s = markdownTheme.style

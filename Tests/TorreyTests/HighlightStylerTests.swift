@@ -99,11 +99,11 @@ final class HighlightStylerTests: XCTestCase {
         """
         let theme = TorreyMarkdownStyle()
         let styler = HighlightStyler()
-        styler.style = theme
+        XCTAssertTrue(styler.style is TorreyMarkdownStyle)
         let highlighted = NSMutableAttributedString(string: source)
         styler.apply(HighlightTokenizer().tokens(in: source), to: highlighted)
         let renderer = MarkdownRenderer()
-        renderer.style = theme
+        XCTAssertTrue(renderer.style is TorreyMarkdownStyle)
         let rendered = renderer.render(source).attributedString
 
         for (text, bullet, number) in [(highlighted as NSAttributedString, "-", "12)"), (rendered, "•", "12.")] {
@@ -174,6 +174,6 @@ final class HighlightStylerTests: XCTestCase {
         XCTAssertEqual(color(at: bare), dim, "\(context): bare quote line", file: file, line: line)
         assertColor(dim, of: "> **", length: 2, "prefix before emphasis")
         assertColor(style.linkColor, of: "[link](https://example.com)", "link inside a quote")
-        assertColor(PlatformColor.label, of: "Lazy line", "lazy continuation line")
+        assertColor(style.textColor, of: "Lazy line", "lazy continuation line")
     }
 }

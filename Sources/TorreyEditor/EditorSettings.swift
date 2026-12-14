@@ -249,7 +249,7 @@ public final class EditorSettings {
     // MARK: - Init
 
     /// Loads editor preferences, using the host's theme when no valid selection is stored.
-    public init(defaults: UserDefaults = .standard, defaultMarkdownTheme: MarkdownTheme = .preview,
+    public init(defaults: UserDefaults = .standard, defaultMarkdownTheme: MarkdownTheme = .torrey,
                 typography: TypographyDefaults = .init()) {
         self.defaults = defaults
         let d = defaults

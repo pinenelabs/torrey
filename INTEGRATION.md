@@ -32,15 +32,15 @@ Use `onSourceSelectionChange` for UTF-16 selections, `onEditRejected` for edits 
 
 | Entry point | Initial Markdown theme | Body font | Join soft line breaks |
 | --- | --- | --- | --- |
-| `MarkdownRenderer` | Default | SF Mono, 16 pt | Yes |
-| `MacEditorViewController` before settings | Default | SF Mono, 16 pt | Yes |
-| `MarkdownEditorView` without settings | Default | SF, 16 pt | Yes |
-| Fresh `EditorSettings` | Preview | SF Mono, 12 pt | No |
+| `MarkdownRenderer` | Torrey | SF Mono, 16 pt | Yes |
+| `MacEditorViewController` before settings | Torrey | SF Mono, 16 pt | Yes |
+| `MarkdownEditorView` without settings | Torrey | SF, 16 pt | Yes |
+| Fresh `EditorSettings` | Torrey | SF Mono, 12 pt | No |
 | Quick Look presets | Torrey | SF, 13 pt on Mac and 16 pt on iOS | No |
 
 The SwiftUI wrapper starts with frontmatter recognition off. A bare controller and renderer recognize frontmatter. Applying editor settings changes typography, theme and paragraph flow. It leaves frontmatter recognition alone.
 
-`HighlightStyler` starts with `DefaultMarkdownStyle`. Set the renderer or styler’s `style` to any `MarkdownStyle`. The editor’s `MarkdownTheme` choices are Torrey, Default, GitHub and Preview. Pass `defaultMarkdownTheme:` to `EditorSettings` to choose the initial theme. A valid saved selection wins. The separate `theme` preference controls light and dark appearance.
+The renderer and `HighlightStyler` start with `TorreyMarkdownStyle`. The theme named Default remains available as `DefaultMarkdownStyle`. Set the renderer or styler’s `style` to any `MarkdownStyle`. The editor’s `MarkdownTheme` choices are Torrey, Default, GitHub and Preview. Pass `defaultMarkdownTheme:` to `EditorSettings` to choose the initial theme. A valid saved selection always wins, including Default and Preview. The separate `theme` preference controls light and dark appearance.
 
 `EditorSettings` writes unprefixed keys such as `fontSize`, `theme` and `markdownTheme` to the supplied `UserDefaults` store. It uses `.standard` by default. Pass a dedicated suite to avoid collisions. The size control’s Reset Size action sets 16 pt.
 

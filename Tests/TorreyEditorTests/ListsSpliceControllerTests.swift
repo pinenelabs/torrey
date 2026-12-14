@@ -181,7 +181,7 @@ import Torrey
             if splices { try assertSpliced(controller, "begin editing") }
             let view = controller.listsEditor, row = view.listRows[1].range
             XCTAssertEqual((view.string as NSString).substring(with: row), "> > A quote")
-            let style = DefaultMarkdownStyle()
+            let style = controller.markdownTheme.style
             let dim = NSColor.labelColor.withAlphaComponent(style.blockquotePrefixDimAlpha)
             for offset in 0..<4 {
                 XCTAssertEqual(view.textStorage?.attribute(.foregroundColor, at: row.location + offset, effectiveRange: nil) as? NSColor, dim,

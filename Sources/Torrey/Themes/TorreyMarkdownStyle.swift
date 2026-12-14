@@ -4,7 +4,7 @@ import UIKit
 import AppKit
 #endif
 
-/// The Torrey theme: its own palette with GitHub's heading sizes and decoration spacing.
+/// The initial theme for the renderer, styler and editors: its own palette with GitHub's heading sizes and decoration spacing.
 public nonisolated struct TorreyMarkdownStyle: MarkdownStyle {
     /// Creates the built-in Torrey theme.
     public init() {}
