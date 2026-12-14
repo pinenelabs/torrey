@@ -115,8 +115,8 @@ nonisolated public final class MarkdownRenderer {
         /// a row's cell spans its line's text bounds outset by this much.
         /// The rule between two rows sits where their cells meet. 0 when not a grid.
         public let rowVerticalPadding: CGFloat
-        /// The header band's fill, resolved for the render's appearance; nil
-        /// when the theme has no band (its `tableHeaderTintAlpha` is 0).
+        /// The header band's fill, or nil when `tableHeaderTintAlpha` is zero.
+        /// Custom colors can remain adaptive to the drawing appearance.
         #if canImport(UIKit)
         public let headerTint: UIColor?
         #else
@@ -1779,7 +1779,7 @@ nonisolated public final class MarkdownRenderer {
         let rowPadding = Self.tableRowPaddingRatio * baseFontSize
         let margin = Self.tableMarginRatio * baseFontSize
         let alpha = style.tableHeaderTintAlpha
-        // Resolved now, in the render's appearance (see `appearance`).
+        // System colors can resolve here in the render's appearance (see `appearance`).
         let headerTint: PlatformColor? = alpha > 0 ? (PlatformColor.definedAppAccent ?? style.headingColor).withAlphaComponent(alpha) : nil
         return tables.compactMap { table in
             if table.display == .wrapped, let grid = wrapped[table.headerLocation] {

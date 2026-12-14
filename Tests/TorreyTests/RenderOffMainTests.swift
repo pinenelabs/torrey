@@ -19,8 +19,8 @@ import AppKit
 
 final class RenderOffMainTests: XCTestCase {
 
-    /// Appended to the mixed fixture so every render step runs: a table (its
-    /// header tint comes from a system color given an alpha), nested quotes,
+    /// Appended to the mixed fixture so every render step runs: a table with
+    /// a translucent header tint, nested quotes,
     /// tasks, links, an autolink, an image, code, a rule, and characters that
     /// need fallback fonts.
     private static let sample = """
@@ -45,8 +45,9 @@ final class RenderOffMainTests: XCTestCase {
 
     /// A renderer as the editor sets one up. On macOS it renders in light Aqua
     /// on every thread, so colors resolved while rendering match across threads.
-    nonisolated private static func makeRenderer(headerSizes: Bool = true) -> MarkdownRenderer {
+    nonisolated private static func makeRenderer(headerSizes: Bool = true, style: (any MarkdownStyle)? = nil) -> MarkdownRenderer {
         let renderer = MarkdownRenderer()
+        if let style { renderer.style = style }
         renderer.baseFontSize = 16
         renderer.fontFamily = .vulfMonoCode
         renderer.headerSizes = headerSizes
@@ -58,9 +59,10 @@ final class RenderOffMainTests: XCTestCase {
 
     /// Makes its own renderer and renders on the global concurrent executor.
     @concurrent nonisolated private static func renderOffMain(_ source: String, editingBlockRange: NSRange?,
-                                                              headerSizes: Bool = true) async -> sending MarkdownRenderer.RenderResult {
+                                                              headerSizes: Bool = true,
+                                                              style: (any MarkdownStyle)? = nil) async -> sending MarkdownRenderer.RenderResult {
         XCTAssertEqual(pthread_main_np(), 0, "expected to render off the main thread")
-        return makeRenderer(headerSizes: headerSizes).render(source, editingBlockRange: editingBlockRange)
+        return makeRenderer(headerSizes: headerSizes, style: style).render(source, editingBlockRange: editingBlockRange)
     }
 
     @MainActor func testOffMainRenderMatchesMainActorRender() async {
@@ -100,16 +102,19 @@ final class RenderOffMainTests: XCTestCase {
     /// `appearance`, not the calling thread's current appearance, decides
     /// the colors rendering resolves.
     @MainActor func testAppearanceDecidesResolvedColors() async {
+        // The named Default theme uses a system color for the table tint.
+        // Torrey's custom color stays adaptive even after adding an alpha.
+        let style = DefaultMarkdownStyle()
         let source = Self.sample
         var inDarkAqua: MarkdownRenderer.RenderResult?
         NSAppearance(named: .darkAqua)!.performAsCurrentDrawingAppearance {
-            inDarkAqua = Self.makeRenderer().render(source)
+            inDarkAqua = Self.makeRenderer(style: style).render(source)
         }
-        let offMain = await Self.renderOffMain(source, editingBlockRange: nil)
+        let offMain = await Self.renderOffMain(source, editingBlockRange: nil, style: style)
         XCTAssertEqual(Self.description(of: inDarkAqua!), Self.description(of: offMain))
 
         // The table header tint, a system color given an alpha, is fixed for the appearance.
-        let dark = Self.makeRenderer()
+        let dark = Self.makeRenderer(style: style)
         dark.appearance = NSAppearance(named: .darkAqua)
         let tint = { (result: MarkdownRenderer.RenderResult) in
             Self.describe(result.tableLayouts[0].headerTint as Any)

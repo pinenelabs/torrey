@@ -25,6 +25,19 @@ final class AppearanceColorTests: XCTestCase {
 
     private let appearances: [NSAppearance.Name] = [.aqua, .darkAqua]
 
+    func testTorreyTableTintFollowsTheDrawingAppearance() throws {
+        let renderer = MarkdownRenderer()
+        renderer.appearance = NSAppearance(named: .aqua)
+        let table = renderer.render("| Name | Value |\n| --- | --- |\n| A | B |")
+        let tint = try XCTUnwrap(table.tableLayouts.first?.headerTint)
+        let theme = TorreyMarkdownStyle()
+        for name in appearances {
+            let expected = srgb(theme.headingColor, name).withAlphaComponent(theme.tableHeaderTintAlpha)
+            assertClose(srgb(tint, name), expected, name.rawValue)
+        }
+        XCTAssertNotEqual(srgb(tint, .aqua), srgb(tint, .darkAqua))
+    }
+
     func testUnresolvedLinkColorFollowsTheAppearanceItIsDrawnIn() {
         let styles: [any MarkdownStyle] = [DefaultMarkdownStyle(), GitHubMarkdownStyle(), TorreyMarkdownStyle(), PreviewMarkdownStyle()]
         for style in styles {
