@@ -757,45 +757,42 @@ extension MacEditorViewController {
         return start..<end
     }
 
-    /// Keep the closing marker on its own line. A visible line break just
-    /// after the panel can be deleted only if another break or EOF remains.
-    func editAfterHiddenFence(display: NSRange, range: NSRange, replacement: String, name: String) -> Bool {
-        guard mode == .render, range.location > 0,
-              let fence = hiddenClosingFence(at: display.location), range.location == fence.upperBound else { return false }
+    /// Keep the closing marker on its own line, after table and photo rules
+    /// have adjusted the edit. A nil result needs no adjustment. An empty
+    /// edit means the only selected character was a required separator.
+    func protectingClosingFence(_ change: MarkdownEditing.Change, at rendered: Int,
+                                in text: String) -> MarkdownEditing.Change? {
+        let range = change.range
+        guard let fence = hiddenClosingFence(at: rendered), range.location == fence.upperBound else { return nil }
         let source = text as NSString
         let end = NSMaxRange(range)
-        guard end <= source.length else { return false }
-        func lineBreak(at offset: Int) -> String? {
-            guard offset < source.length else { return nil }
-            switch source.character(at: offset) {
-            case 10: return "\n"
-            case 13: return offset + 1 < source.length && source.character(at: offset + 1) == 10 ? "\r\n" : "\r"
-            default: return nil
+        guard end <= source.length else { return nil }
+
+        let next = change.replacement.utf16.first ?? (end < source.length ? source.character(at: end) : nil)
+        let deleting = change.replacement.isEmpty
+        let keepCaret = deleting && renderedCodeCaret?.source == fence.lowerBound
+        var separator = ""
+        if let next, next != 10, next != 13 {
+            // Reuse the closing line's terminator, or the preceding one
+            // at EOF. An empty block may display that preceding break.
+            var start = 0, stop = 0, contentEnd = 0
+            source.getLineStart(&start, end: &stop, contentsEnd: &contentEnd,
+                                for: NSRange(location: range.location - 1, length: 0))
+            if stop == contentEnd, start > 0 {
+                source.getLineStart(nil, end: &stop, contentsEnd: &contentEnd,
+                                    for: NSRange(location: start - 1, length: 0))
             }
-        }
-        let change: MarkdownEditing.Change
-        let caret: Int
-        if replacement.isEmpty {
-            guard range.length > 0, let separator = lineBreak(at: range.location) else { return false }
-            if end < source.length, lineBreak(at: end) == nil {
-                // Keep the first line break when the selection extends into prose.
-                let start = range.location + separator.utf16.count
-                guard start < end else { return true }
-                change = .init(range: NSRange(location: start, length: end - start), replacement: "")
-            } else {
-                change = .init(range: range, replacement: "")
+            guard stop > contentEnd else { return nil }
+            separator = source.substring(with: NSRange(location: contentEnd, length: stop - contentEnd))
+            if deleting, end == stop {
+                return .init(range: NSRange(location: range.location, length: 0), replacement: "")
             }
-            // Forward Delete should leave the caret on the same side, including on Redo.
-            caret = renderedCodeCaret?.source == fence.lowerBound ? fence.lowerBound : change.range.location
-        } else {
-            guard let first = replacement.utf16.first, first != 10, first != 13 else { return false }
-            guard let separator = lineBreak(at: fence.lowerBound) else { return false }
-            change = .init(range: range, replacement: separator + replacement)
-            caret = range.location + change.replacement.utf16.count
+        } else if !keepCaret {
+            return nil
         }
-        applyFormattingChange(change, selection: NSRange(location: caret, length: 0), name: name)
-        scrollCaretIntoViewAfterEdit()
-        return true
+        let caret = keepCaret ? NSRange(location: fence.lowerBound, length: 0)
+            : change.selectionAfter.map { NSRange(location: $0.location + separator.utf16.count, length: $0.length) }
+        return .init(range: range, replacement: separator + change.replacement, selectionAfter: caret)
     }
 
     func setMappedCaret(_ range: NSRange, source location: Int) {
@@ -895,7 +892,9 @@ extension MacEditorViewController {
         if range.length == 0 {
             guard markdown.hasSuffix("\n") else { return nil }
             // Row normalization must not move a paste across a hidden closing fence.
-            if let caret = renderedCodeCaret, !caret.inGridTable, caret.rendered == range.location { return nil }
+            if textView.codeBlockPanels.contains(where: {
+                $0.range.location <= range.location && range.location <= NSMaxRange($0.range)
+            }) { return nil }
         }
         // A photo can occupy its own display line inside an authored paragraph.
         if let photo = renderedImages.first(where: { $0.range == range }) {
@@ -919,8 +918,6 @@ extension MacEditorViewController {
         }
         let range = clipboardSourceRange(display, pasting: markdown) ?? sourceRange(fromRendered: display)
         if display.length == 0, guardCollapsedTable(against: range) { return true }
-        if editAfterHiddenFence(display: display, range: range, replacement: markdown,
-                                name: markdown.isEmpty ? "Cut" : "Paste") { return true }
         var change = GridTableEditPolicy.edit(replacing: range, with: markdown, in: text, gridTables: gridTableSourceRanges,
                                               recognizesWikiLinks: recognizesWikiLinks,
                                               recognizesFrontmatter: recognizesFrontmatter)
@@ -929,6 +926,10 @@ extension MacEditorViewController {
             let caret = change.selectionAfter.map { NSRange(location: $0.location + kept.leading, length: $0.length) }
                 ?? NSRange(location: change.range.location + kept.leading + change.replacement.utf16.count, length: 0)
             change = MarkdownEditing.Change(range: change.range, replacement: kept.replacement, selectionAfter: caret)
+        }
+        if let protected = protectingClosingFence(change, at: display.location, in: text) {
+            guard protected.range.length > 0 || !protected.replacement.isEmpty else { return true }
+            change = protected
         }
         let caret = change.selectionAfter ?? NSRange(location: change.range.location + change.replacement.utf16.count, length: 0)
         applyFormattingChange(change, selection: caret, name: markdown.isEmpty ? "Cut" : "Paste")

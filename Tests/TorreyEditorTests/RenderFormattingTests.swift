@@ -275,8 +275,10 @@ final class MacRenderFormattingTests: XCTestCase {
     func testTypingAndMarkdownPasteAfterHiddenFenceKeepProseOutside() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        for (newline, suffix) in [("\n", "\nBelow"), ("\r\n", "\r\nBelow"), ("\n", "")] {
-            let prefix = ["Above", "", "```swift", "let value = 1", "```"].joined(separator: newline)
+        let cases = [("\n", "let value = 1", "\nBelow"), ("\r\n", "x", "\r\nBelow"), ("\n", "x", ""),
+                     ("\n", "x\n", "\n# Below"), ("\n", "", "\nBelow"), ("\r\n", "", "")]
+        for (newline, code, suffix) in cases {
+            let prefix = ["Above", "", "```swift", code, "```"].joined(separator: newline)
             for insertion in ["X", "more\n", "\nmore\n"] {
                 let (c, window) = editor(prefix + suffix)
                 defer { window.close() }
@@ -301,6 +303,67 @@ final class MacRenderFormattingTests: XCTestCase {
                 XCTAssertEqual(c.text, expected + suffix)
             }
         }
+    }
+
+    func testPasteIntoEmptyCodeLineStaysInsideTheBlock() throws {
+        let prefix = "Above\n\n~~~swift\n"
+        let suffix = "\n~~~\n# Below"
+        let (c, window) = editor(prefix + suffix)
+        defer { window.close() }
+        c.goToSourceLocation(prefix.utf16.count)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setData(Data("x\n".utf8), forType: .init("net.daringfireball.markdown")))
+        XCTAssertTrue(c.listsEditor.pasteMarkdown(from: board))
+        XCTAssertEqual(c.text, prefix + "x\n" + suffix)
+        XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count + 2)
+        let undo = try XCTUnwrap(c.listsEditor.undoManager)
+        undo.undo()
+        XCTAssertEqual(c.text, prefix + suffix)
+        undo.redo()
+        XCTAssertEqual(c.text, prefix + "x\n" + suffix)
+    }
+
+    func testComposedTextOnBothSidesOfHiddenClosingFence() throws {
+        let code = "Above\n\n~~~swift\nx"
+        let closing = "\n~~~"
+        let below = "\n# Below"
+        let source = code + closing + below
+        for outside in [false, true] {
+            let (c, window) = editor(source)
+            defer { window.close() }
+            let view = c.listsEditor
+            let prefix = outside ? code + closing : code
+            let expected = outside ? prefix + "\n日" + below : prefix + "日" + closing + below
+            c.goToSourceLocation(prefix.utf16.count)
+            view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+            view.insertText("日", replacementRange: NSRange(location: NSNotFound, length: 0))
+            XCTAssertEqual(c.text, expected)
+            let undo = try XCTUnwrap(view.undoManager)
+            undo.undo()
+            XCTAssertEqual(c.text, source)
+            undo.redo()
+            XCTAssertEqual(c.text, expected)
+        }
+    }
+
+    func testDeletionFromHiddenFenceThroughGridHeaderRemovesTheDelimiterRow() throws {
+        let code = "Above\n\n~~~swift\nx\n~~~"
+        let source = code + "\n\n| A | B |\n|---|---|\n| x | y |"
+        let (c, window) = editor(source)
+        defer { window.close() }
+        let view = c.listsEditor
+        XCTAssertTrue(view.tableLayouts.first?.isGrid == true)
+        let start = NSMaxRange(try XCTUnwrap(view.codeBlockPanels.first).range)
+        let end = NSMaxRange((view.string as NSString).range(of: "B"))
+        view.setSelectedRange(NSRange(location: start, length: end - start))
+        view.deleteBackward(nil)
+        XCTAssertEqual(c.text, code + "\n| x | y |")
+        let undo = try XCTUnwrap(view.undoManager)
+        undo.undo()
+        XCTAssertEqual(c.text, source)
+        undo.redo()
+        XCTAssertEqual(c.text, code + "\n| x | y |")
     }
 
     func testModeRoundTripKeepsBothSidesOfHiddenFenceAndReportsOnlyFinalCaret() {

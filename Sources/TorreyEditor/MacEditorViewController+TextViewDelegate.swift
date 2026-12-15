@@ -121,8 +121,6 @@ extension MacEditorViewController: NSTextViewDelegate {
             let clampedLocation = min(sourceRange.location, nsSource.length)
             let clampedLength = min(sourceRange.length, nsSource.length - clampedLocation)
             var clampedRange = NSRange(location: clampedLocation, length: clampedLength)
-            if editAfterHiddenFence(display: affectedCharRange, range: clampedRange,
-                                    replacement: replacementString, name: "Edit Text") { return false }
             // Fence completion and Return share the same Markdown boundary as rendering.
             // Ordinary keystrokes never need to look up the end of the header here.
             lazy var bodyStart = mode == .render && recognizesFrontmatter && frontmatterPresentation != .source
@@ -299,6 +297,18 @@ extension MacEditorViewController: NSTextViewDelegate {
                 editReplacement = kept.replacement
             }
 
+            var undoSelection = clampedRange
+            if mode == .render, !self.textView.codeBlockPanels.isEmpty {
+                let selection = cursorOverride.map { NSRange(location: $0, length: 0) }
+                let change = MarkdownEditing.Change(range: editRange, replacement: editReplacement, selectionAfter: selection)
+                if let protected = protectingClosingFence(change, at: affectedCharRange.location, in: source) {
+                    guard protected.range.length > 0 || !protected.replacement.isEmpty else { return false }
+                    editReplacement = protected.replacement
+                    cursorOverride = protected.selectionAfter?.location
+                    undoSelection = self.sourceRange(fromRendered: textView.selectedRange())
+                }
+            }
+
             if legacyFullPaths {
                 source = nsSource.replacingCharacters(in: editRange, with: editReplacement)
             } else if mode == .lists {
@@ -324,7 +334,7 @@ extension MacEditorViewController: NSTextViewDelegate {
             }
             else {
                 registerFormattingUndo(previousSource, replacing: source, edit: (editRange, editReplacement),
-                                       selection: clampedRange, name: editName)
+                                       selection: undoSelection, name: editName)
             }
             // All modes apply source snapshots and return false here, bypassing
             // AppKit's edit follow. Highlight/Render may still suppress scrolling.
@@ -704,9 +714,11 @@ extension MacEditorViewController: NSTextViewDelegate {
                 replacement: change.replacement, needsBodySeparator: needsFrontmatterBodySeparator(at: range.location),
                 showingSyntax: rawEditingBlockRange != nil), let selection = styled.selectionAfter {
             let separator = needsFrontmatterBodySeparator(at: styled.range.location) ? "\n" : ""
-            let edit = (styled.range, separator + styled.replacement)
+            let protected = protectingClosingFence(styled, at: change.range.location, in: snapshot.source)
+            let edit = (styled.range, separator + (protected?.replacement ?? styled.replacement))
             let after = snapshot.source.replacingUTF16Range(edit.0, with: edit.1)
-            applyFormattingSource(after, selection: NSRange(location: selection.location + separator.utf16.count, length: 0),
+            let caret = protected?.selectionAfter?.location ?? (selection.location + separator.utf16.count)
+            applyFormattingSource(after, selection: NSRange(location: caret, length: 0),
                                   edit: edit)
             registerFormattingUndo(snapshot.source, replacing: after, edit: edit, selection: userSelection ?? range, name: "Edit Text")
             scrollCaretIntoViewAfterEdit()
@@ -715,6 +727,14 @@ extension MacEditorViewController: NSTextViewDelegate {
         let editRange = photoEdit?.range ?? range
         var replacement = photoEdit?.replacement ?? change.replacement
         if !replacement.isEmpty, needsFrontmatterBodySeparator(at: editRange.location) { replacement = "\n" + replacement }
+        let committed = MarkdownEditing.Change(range: editRange, replacement: replacement)
+        if let protected = protectingClosingFence(committed, at: change.range.location, in: snapshot.source) {
+            guard protected.range.length > 0 || !protected.replacement.isEmpty else {
+                restoreDisplay(snapshot.source, renderedSelection: userSelection)
+                return
+            }
+            replacement = protected.replacement
+        }
         let after = snapshot.source.replacingUTF16Range(editRange, with: replacement)
         // Text and Highlight: when only the composition edited the storage
         // since it began, the styling outside its change is still what it
@@ -759,6 +779,14 @@ extension MacEditorViewController: NSTextViewDelegate {
             let range = edit.range
             var replacement = edit.replacement
             guard NSMaxRange(range) <= before.utf16.count else { return }
+            let native = MarkdownEditing.Change(range: range, replacement: replacement)
+            if let protected = protectingClosingFence(native, at: change.range.location, in: before) {
+                guard protected.range.length > 0 || !protected.replacement.isEmpty else {
+                    restoreDisplay(before)
+                    return
+                }
+                replacement = protected.replacement
+            }
             var caret = range.location + replacement.utf16.count
             if !replacement.isEmpty, needsFrontmatterBodySeparator(at: range.location) {
                 replacement = "\n" + replacement
