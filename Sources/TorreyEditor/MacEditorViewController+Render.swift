@@ -749,17 +749,24 @@ extension MacEditorViewController {
 
     // The last code line and the end of the hidden closing fence share a stop.
     private func hiddenClosingFence(at rendered: Int) -> Range<Int>? {
-        guard mode == .render, rawEditingBlockRange == nil, let map = currentPositionMap else { return nil }
+        guard mode == .render, let map = currentPositionMap else { return nil }
         let start = map.sourcePosition(fromRendered: rendered, upstream: true)
         let end = map.sourcePosition(fromRendered: rendered)
         guard start < end else { return nil }
-        if textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == rendered }) { return start..<end }
+        // A selection can extend out of the block showing its raw syntax.
+        // Only the source actually revealed in that block is exempt.
+        let hiddenRange = NSRange(location: start, length: end - start)
+        if let raw = rawEditingBlockRange, NSIntersectionRange(raw, hiddenRange).length > 0 { return nil }
+        // A zero-length panel represents an unclosed opener at EOF.
+        if textView.codeBlockPanels.contains(where: { $0.range.length > 0 && NSMaxRange($0.range) == rendered }) {
+            return start..<end
+        }
 
         // Adjacent opening and closing lines have no displayed code or panel.
         // Both fences collapse into one stop. Only the closing line belongs
         // after a caret explicitly placed between them.
         guard end - start >= 7, let source = originalTextBeforeRender as NSString?, end <= source.length else { return nil }
-        let hidden = source.substring(with: NSRange(location: start, length: end - start))
+        let hidden = source.substring(with: hiddenRange)
         guard let block = FencedCodeBlock(token: hidden as NSString), block.content.length == 0,
               let closing = block.closingLine else { return nil }
         return (start + closing.location)..<end
@@ -915,7 +922,7 @@ extension MacEditorViewController {
             guard markdown.hasSuffix("\n") else { return nil }
             // Row normalization must not move a paste across a hidden closing fence.
             if hiddenClosingFence(at: range.location) != nil || textView.codeBlockPanels.contains(where: {
-                NSLocationInRange(range.location, $0.range)
+                $0.range.location <= range.location && range.location <= NSMaxRange($0.range)
             }) { return nil }
         }
         // A photo can occupy its own display line inside an authored paragraph.

@@ -469,6 +469,55 @@ final class MacRenderFormattingTests: XCTestCase {
         }
     }
 
+    func testFirstInputInUnclosedCodeBlockUsesTheExistingLine() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for source in ["~~~swift\n", "Above\n\n~~~swift\n", "Above\r\n```swift\r\n"] {
+            for paste in [false, true] {
+                let (c, window) = editor(source)
+                defer { window.close() }
+                let view = c.listsEditor
+                c.goToSourceLocation(source.utf16.count)
+                if paste {
+                    board.clearContents()
+                    XCTAssertTrue(board.setData(Data("X\n".utf8), forType: .init("net.daringfireball.markdown")))
+                    XCTAssertTrue(view.pasteMarkdown(from: board))
+                } else {
+                    view.insertText("X", replacementRange: view.selectedRange())
+                }
+                let expected = source + (paste ? "X\n" : "X")
+                XCTAssertEqual(c.text, expected)
+                XCTAssertEqual(c.sourceInsertionLocation, expected.utf16.count)
+                let undo = try XCTUnwrap(view.undoManager)
+                undo.undo()
+                XCTAssertEqual(c.text, source)
+                undo.redo()
+                XCTAssertEqual(c.text, expected)
+            }
+        }
+    }
+
+    func testSelectingBackFromTheFollowingLineKeepsTheHiddenClosingMarker() throws {
+        let prefix = "Above\n\n~~~swift\nx\n~~~"
+        let source = prefix + "\nBelow"
+        for showSyntax in [true, false] {
+            let (c, window) = editor(source)
+            defer { window.close() }
+            c.showSyntaxForActiveBlock = showSyntax
+            let view = c.listsEditor
+            c.goToSourceLocation(prefix.utf16.count + 1)
+            view.moveLeftAndModifySelection(nil)
+            XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), "\n")
+            view.insertText("X", replacementRange: view.selectedRange())
+            XCTAssertEqual(c.text, prefix + "\nXBelow")
+            let undo = try XCTUnwrap(view.undoManager)
+            undo.undo()
+            XCTAssertEqual(c.text, source)
+            undo.redo()
+            XCTAssertEqual(c.text, prefix + "\nXBelow")
+        }
+    }
+
     func testModeRoundTripKeepsBothSidesOfHiddenFenceAndReportsOnlyFinalCaret() {
         let prefix = "Above\n\n```swift\nlet value = 1"
         let suffix = "\n```\nBelow"
