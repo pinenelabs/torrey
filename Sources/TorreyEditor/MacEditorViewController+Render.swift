@@ -742,19 +742,74 @@ extension MacEditorViewController {
         }
         let length = (textView.string as NSString).length
         let range = NSRange(location: min(max(0, target), length), length: 0)
-        renderedCodeCaret = nil
-        textView.setSelectedRange(range)
-        // The last code line and the hidden closing fence share a stop.
-        // Preserve the side explicitly requested by source navigation.
-        if mode == .render, rawEditingBlockRange == nil,
-           let map = currentPositionMap, map.sourcePosition(fromRendered: range.location) != location,
-           map.sourcePosition(fromRendered: range.location, upstream: true) == location,
-           textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == range.location }) {
-            renderedCodeCaret = (location, range.location, false)
-            reportCaretPosition()
-        }
+        setMappedCaret(range, source: location)
         textView.scrollRangeToVisible(range)
         textView.window?.makeFirstResponder(activeEditorResponder)
+    }
+
+    // The last code line and the end of the hidden closing fence share a stop.
+    private func hiddenClosingFence(at rendered: Int) -> Range<Int>? {
+        guard mode == .render, rawEditingBlockRange == nil, !textView.codeBlockPanels.isEmpty,
+              let map = currentPositionMap else { return nil }
+        let start = map.sourcePosition(fromRendered: rendered, upstream: true)
+        let end = map.sourcePosition(fromRendered: rendered)
+        guard start < end, textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == rendered }) else { return nil }
+        return start..<end
+    }
+
+    /// Keep the closing marker on its own line. A visible line break just
+    /// after the panel can be deleted only if another break or EOF remains.
+    func editAfterHiddenFence(display: NSRange, range: NSRange, replacement: String, name: String) -> Bool {
+        guard mode == .render, range.location > 0,
+              let fence = hiddenClosingFence(at: display.location), range.location == fence.upperBound else { return false }
+        let source = text as NSString
+        let end = NSMaxRange(range)
+        guard end <= source.length else { return false }
+        func lineBreak(at offset: Int) -> String? {
+            guard offset < source.length else { return nil }
+            switch source.character(at: offset) {
+            case 10: return "\n"
+            case 13: return offset + 1 < source.length && source.character(at: offset + 1) == 10 ? "\r\n" : "\r"
+            default: return nil
+            }
+        }
+        let change: MarkdownEditing.Change
+        let caret: Int
+        if replacement.isEmpty {
+            guard range.length > 0, let separator = lineBreak(at: range.location) else { return false }
+            if end < source.length, lineBreak(at: end) == nil {
+                // Keep the first line break when the selection extends into prose.
+                let start = range.location + separator.utf16.count
+                guard start < end else { return true }
+                change = .init(range: NSRange(location: start, length: end - start), replacement: "")
+            } else {
+                change = .init(range: range, replacement: "")
+            }
+            // Forward Delete should leave the caret on the same side, including on Redo.
+            caret = renderedCodeCaret?.source == fence.lowerBound ? fence.lowerBound : change.range.location
+        } else {
+            guard let first = replacement.utf16.first, first != 10, first != 13 else { return false }
+            guard let separator = lineBreak(at: fence.lowerBound) else { return false }
+            change = .init(range: range, replacement: separator + replacement)
+            caret = range.location + change.replacement.utf16.count
+        }
+        applyFormattingChange(change, selection: NSRange(location: caret, length: 0), name: name)
+        scrollCaretIntoViewAfterEdit()
+        return true
+    }
+
+    func setMappedCaret(_ range: NSRange, source location: Int) {
+        reportingCaretOnce {
+            renderedCodeCaret = nil
+            textView.setSelectedRange(range)
+            // The selection delegate clears the old affinity synchronously.
+            // Restore the requested side before notifying the host.
+            if let fence = hiddenClosingFence(at: range.location), fence.lowerBound == location,
+               textView.selectedRange() == range {
+                renderedCodeCaret = (location, range.location, false)
+                expansionSelection = NSRange(location: location, length: 0)
+            }
+        }
     }
 
     /// Select the display stop directly to the right of an imported/moved photo.
@@ -797,9 +852,9 @@ extension MacEditorViewController {
     }
 
     /// Convert a rendered position to source, using direct arithmetic inside the raw block.
-    func sourcePosition(fromRendered rendered: Int) -> Int {
+    func sourcePosition(fromRendered rendered: Int, useCaret: Bool = true) -> Int {
         if mode == .render, let caret = renderedCodeCaret, caret.rendered == rendered,
-           textView.selectedRange().length == 0 {
+           useCaret || caret.inGridTable, textView.selectedRange().length == 0 {
             return caret.source
         }
         if let block = rawEditingBlockRange {
@@ -837,7 +892,11 @@ extension MacEditorViewController {
     func clipboardSourceRange(_ range: NSRange, pasting markdown: String = "") -> NSRange? {
         guard mode == .render, textView.selectedRanges.count == 1, !textView.hasMarkedText(),
               let map = currentPositionMap else { return nil }
-        if range.length == 0 && !markdown.hasSuffix("\n") { return nil }
+        if range.length == 0 {
+            guard markdown.hasSuffix("\n") else { return nil }
+            // Row normalization must not move a paste across a hidden closing fence.
+            if let caret = renderedCodeCaret, !caret.inGridTable, caret.rendered == range.location { return nil }
+        }
         // A photo can occupy its own display line inside an authored paragraph.
         if let photo = renderedImages.first(where: { $0.range == range }) {
             return photo.reference.sourceRange
@@ -860,6 +919,8 @@ extension MacEditorViewController {
         }
         let range = clipboardSourceRange(display, pasting: markdown) ?? sourceRange(fromRendered: display)
         if display.length == 0, guardCollapsedTable(against: range) { return true }
+        if editAfterHiddenFence(display: display, range: range, replacement: markdown,
+                                name: markdown.isEmpty ? "Cut" : "Paste") { return true }
         var change = GridTableEditPolicy.edit(replacing: range, with: markdown, in: text, gridTables: gridTableSourceRanges,
                                               recognizesWikiLinks: recognizesWikiLinks,
                                               recognizesFrontmatter: recognizesFrontmatter)
@@ -882,7 +943,8 @@ extension MacEditorViewController {
            let headingStart = headingSourceStarts[range.location] {
             return NSRange(location: headingStart, length: 0)
         }
-        let start = sourcePosition(fromRendered: range.location)
+        // A remembered insertion point must not extend a deletion across hidden syntax.
+        let start = sourcePosition(fromRendered: range.location, useCaret: range.length == 0)
         let end: Int
         if range.length > 0 {
             if let block = rawEditingBlockRange {

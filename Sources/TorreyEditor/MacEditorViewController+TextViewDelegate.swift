@@ -121,6 +121,8 @@ extension MacEditorViewController: NSTextViewDelegate {
             let clampedLocation = min(sourceRange.location, nsSource.length)
             let clampedLength = min(sourceRange.length, nsSource.length - clampedLocation)
             var clampedRange = NSRange(location: clampedLocation, length: clampedLength)
+            if editAfterHiddenFence(display: affectedCharRange, range: clampedRange,
+                                    replacement: replacementString, name: "Edit Text") { return false }
             // Fence completion and Return share the same Markdown boundary as rendering.
             // Ordinary keystrokes never need to look up the end of the header here.
             lazy var bodyStart = mode == .render && recognizesFrontmatter && frontmatterPresentation != .source

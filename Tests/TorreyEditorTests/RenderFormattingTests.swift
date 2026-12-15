@@ -217,6 +217,117 @@ final class MacRenderFormattingTests: XCTestCase {
         XCTAssertEqual(c.sourceInsertionLocation, end + 5)
     }
 
+    func testForwardDeleteKeepsTheHiddenClosingFenceAndItsRequiredLineBreak() throws {
+        for (fence, newline) in [("```", "\n"), ("~~~~", "\r\n")] {
+            let prefix = "Above" + newline + fence + "swift" + newline + "let tree = 🌲"
+            let closing = newline + fence + newline
+            let below = "# Below" + newline + "Body"
+            for extra in ["", newline] {
+                let source = prefix + closing + extra + below
+                let (c, window) = editor(source)
+                defer { window.close() }
+                let end = prefix.utf16.count
+                c.goToSourceLocation(end)
+                c.listsEditor.deleteForward(nil)
+                XCTAssertEqual(c.text, prefix + closing + below)
+                XCTAssertEqual(c.sourceInsertionLocation, end)
+                if !extra.isEmpty {
+                    let undo = try XCTUnwrap(c.listsEditor.undoManager)
+                    undo.undo()
+                    XCTAssertEqual(c.text, source)
+                    XCTAssertEqual(c.sourceInsertionLocation, end)
+                    undo.redo()
+                    XCTAssertEqual(c.text, prefix + closing + below)
+                }
+                c.listsEditor.deleteForward(nil)
+                XCTAssertEqual(c.text, prefix + closing + below)
+                c.listsEditor.insertText("!", replacementRange: c.listsEditor.selectedRange())
+                XCTAssertEqual(c.text, prefix + "!" + closing + below)
+            }
+        }
+    }
+
+    func testMarkdownPasteAtHiddenFenceUsesTheCodeCaret() throws {
+        let prefix = "Above\n\n```swift\nlet value = 1"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for suffix in ["\n```\nBelow", "\n```"] {
+            for insertion in ["more", "more\n", "more\nnext\n"] {
+                let (c, window) = editor(prefix + suffix)
+                defer { window.close() }
+                c.goToSourceLocation(prefix.utf16.count)
+                board.clearContents()
+                XCTAssertTrue(board.setData(Data(insertion.utf8), forType: .init("net.daringfireball.markdown")))
+                XCTAssertTrue(c.listsEditor.pasteMarkdown(from: board))
+                XCTAssertEqual(c.text, prefix + insertion + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, (prefix + insertion).utf16.count)
+                let undo = try XCTUnwrap(c.listsEditor.undoManager)
+                undo.undo()
+                XCTAssertEqual(c.text, prefix + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count)
+                undo.redo()
+                XCTAssertEqual(c.text, prefix + insertion + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, (prefix + insertion).utf16.count)
+            }
+        }
+    }
+
+    func testTypingAndMarkdownPasteAfterHiddenFenceKeepProseOutside() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for (newline, suffix) in [("\n", "\nBelow"), ("\r\n", "\r\nBelow"), ("\n", "")] {
+            let prefix = ["Above", "", "```swift", "let value = 1", "```"].joined(separator: newline)
+            for insertion in ["X", "more\n", "\nmore\n"] {
+                let (c, window) = editor(prefix + suffix)
+                defer { window.close() }
+                c.goToSourceLocation(prefix.utf16.count)
+                c.setMode(.text)
+                c.setMode(.render)
+                if insertion == "X" {
+                    c.listsEditor.insertText(insertion, replacementRange: c.listsEditor.selectedRange())
+                } else {
+                    board.clearContents()
+                    XCTAssertTrue(board.setData(Data(insertion.utf8), forType: .init("net.daringfireball.markdown")))
+                    XCTAssertTrue(c.listsEditor.pasteMarkdown(from: board))
+                }
+                let expected = prefix + (insertion.hasPrefix("\n") ? "" : newline) + insertion
+                XCTAssertEqual(c.text, expected + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, expected.utf16.count)
+                let undo = try XCTUnwrap(c.listsEditor.undoManager)
+                undo.undo()
+                XCTAssertEqual(c.text, prefix + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count)
+                undo.redo()
+                XCTAssertEqual(c.text, expected + suffix)
+            }
+        }
+    }
+
+    func testModeRoundTripKeepsBothSidesOfHiddenFenceAndReportsOnlyFinalCaret() {
+        let prefix = "Above\n\n```swift\nlet value = 1"
+        let suffix = "\n```\nBelow"
+        let end = prefix.utf16.count
+        for mode in [EditorMode.text, .highlight] {
+            let (c, window) = editor(prefix + suffix)
+            defer { window.close() }
+            var reports: [Int] = []
+            c.onSourceSelectionChange = { reports.append($0.location) }
+            for location in [end, end + 4, end] {
+                reports.removeAll()
+                c.goToSourceLocation(location)
+                XCTAssertEqual(reports, [location])
+                c.setMode(mode)
+                XCTAssertEqual(c.sourceInsertionLocation, location)
+                reports.removeAll()
+                c.setMode(.render)
+                XCTAssertEqual(c.sourceInsertionLocation, location)
+                XCTAssertEqual(reports, [location])
+            }
+            c.listsEditor.insertText("X", replacementRange: c.listsEditor.selectedRange())
+            XCTAssertEqual(c.text, prefix + "X" + suffix)
+        }
+    }
+
     func testEachInlineButtonArmsTypesAcrossSpacesAndTogglesOff() {
         for marker in ["**", "*", "~~", "`"] {
             let (c, window) = editor("# New doc\n\n")

@@ -1757,7 +1757,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             if let map = currentPositionMap {
                 let renderedLoc = map.renderedPosition(fromSource: savedCursor.location)
                 let textLength = (textView.string as NSString).length
-                textView.setSelectedRange(NSRange(location: min(renderedLoc, textLength), length: 0))
+                setMappedCaret(NSRange(location: min(renderedLoc, textLength), length: 0), source: savedCursor.location)
             }
         } else {
             let cursorToRestore: NSRange
