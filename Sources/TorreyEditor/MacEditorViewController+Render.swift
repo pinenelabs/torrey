@@ -776,12 +776,12 @@ extension MacEditorViewController {
         let end = NSMaxRange(range)
         guard end <= source.length, fence.upperBound <= source.length else { return nil }
 
-        // When the body's sole newline is displayed (or there is no body),
-        // the upstream stop sits directly on the marker. End the inserted
-        // code line and leave the caret before its new terminator.
-        if range.location == fence.lowerBound, range.length == 0,
-           let last = change.replacement.utf16.last, last != 10, last != 13,
-           ![10, 13].contains(source.character(at: range.location)), range.location > 0 {
+        // At an empty block's closing marker there is no hidden separator
+        // yet. Reserve one even if the insertion ends in a newline. That
+        // newline belongs to the code and the next keystroke goes after it.
+        if fence.contains(range.location), range.length == 0, !change.replacement.isEmpty,
+           range.location > 0, ![10, 13].contains(source.character(at: range.location)),
+           [10, 13].contains(source.character(at: range.location - 1)) {
             var contentsEnd = 0
             source.getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: range.location - 1, length: 0))
             guard contentsEnd < range.location else { return nil }

@@ -437,6 +437,38 @@ final class MacRenderFormattingTests: XCTestCase {
         }
     }
 
+    func testTypingAfterLinePasteAtAnEmptyBlockCloserStaysInside() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let suffix = "\n~~~\n# Below"
+        for prefix in ["Above\n\n~~~swift\n", "Above\n\n~~~swift\n\n"] {
+            for input in ["X\n", "X\r\n", "X\n\n"] {
+                let source = prefix + "~~~\n# Below"
+                let (c, window) = editor(source)
+                defer { window.close() }
+                let view = c.listsEditor
+                c.goToSourceLocation(prefix.utf16.count)
+                board.clearContents()
+                XCTAssertTrue(board.setData(Data(input.utf8), forType: .init("net.daringfireball.markdown")))
+                XCTAssertTrue(view.pasteMarkdown(from: board))
+                let inserted = prefix + input
+                XCTAssertEqual(c.text, inserted + suffix)
+                XCTAssertEqual(c.sourceInsertionLocation, inserted.utf16.count)
+                view.insertText("Y", replacementRange: view.selectedRange())
+                XCTAssertEqual(c.text, inserted + "Y" + suffix)
+                XCTAssertTrue(view.string.hasSuffix("Y\nBelow"))
+                let undo = try XCTUnwrap(view.undoManager)
+                undo.undo()
+                XCTAssertEqual(c.text, inserted + suffix)
+                undo.undo()
+                XCTAssertEqual(c.text, source)
+                undo.redo()
+                undo.redo()
+                XCTAssertEqual(c.text, inserted + "Y" + suffix)
+            }
+        }
+    }
+
     func testModeRoundTripKeepsBothSidesOfHiddenFenceAndReportsOnlyFinalCaret() {
         let prefix = "Above\n\n```swift\nlet value = 1"
         let suffix = "\n```\nBelow"
