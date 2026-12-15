@@ -749,12 +749,20 @@ extension MacEditorViewController {
 
     // The last code line and the end of the hidden closing fence share a stop.
     private func hiddenClosingFence(at rendered: Int) -> Range<Int>? {
-        guard mode == .render, rawEditingBlockRange == nil, !textView.codeBlockPanels.isEmpty,
-              let map = currentPositionMap else { return nil }
+        guard mode == .render, rawEditingBlockRange == nil, let map = currentPositionMap else { return nil }
         let start = map.sourcePosition(fromRendered: rendered, upstream: true)
         let end = map.sourcePosition(fromRendered: rendered)
-        guard start < end, textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == rendered }) else { return nil }
-        return start..<end
+        guard start < end else { return nil }
+        if textView.codeBlockPanels.contains(where: { NSMaxRange($0.range) == rendered }) { return start..<end }
+
+        // Adjacent opening and closing lines have no displayed code or panel.
+        // Both fences collapse into one stop. Only the closing line belongs
+        // after a caret explicitly placed between them.
+        guard end - start >= 7, let source = originalTextBeforeRender as NSString?, end <= source.length else { return nil }
+        let hidden = source.substring(with: NSRange(location: start, length: end - start))
+        guard let block = FencedCodeBlock(token: hidden as NSString), block.content.length == 0,
+              let closing = block.closingLine else { return nil }
+        return (start + closing.location)..<end
     }
 
     /// Keep the closing marker on its own line, after table and photo rules
@@ -763,11 +771,25 @@ extension MacEditorViewController {
     func protectingClosingFence(_ change: MarkdownEditing.Change, at rendered: Int,
                                 in text: String) -> MarkdownEditing.Change? {
         let range = change.range
-        guard let fence = hiddenClosingFence(at: rendered), range.location == fence.upperBound else { return nil }
+        guard let fence = hiddenClosingFence(at: rendered) else { return nil }
         let source = text as NSString
         let end = NSMaxRange(range)
-        guard end <= source.length else { return nil }
+        guard end <= source.length, fence.upperBound <= source.length else { return nil }
 
+        // When the body's sole newline is displayed (or there is no body),
+        // the upstream stop sits directly on the marker. End the inserted
+        // code line and leave the caret before its new terminator.
+        if range.location == fence.lowerBound, range.length == 0,
+           let last = change.replacement.utf16.last, last != 10, last != 13,
+           ![10, 13].contains(source.character(at: range.location)), range.location > 0 {
+            var contentsEnd = 0
+            source.getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: range.location - 1, length: 0))
+            guard contentsEnd < range.location else { return nil }
+            let separator = source.substring(with: NSRange(location: contentsEnd, length: range.location - contentsEnd))
+            let caret = change.selectionAfter ?? NSRange(location: range.location + change.replacement.utf16.count, length: 0)
+            return .init(range: range, replacement: change.replacement + separator, selectionAfter: caret)
+        }
+        guard range.location == fence.upperBound else { return nil }
         let next = change.replacement.utf16.first ?? (end < source.length ? source.character(at: end) : nil)
         let deleting = change.replacement.isEmpty
         let keepCaret = deleting && renderedCodeCaret?.source == fence.lowerBound
@@ -892,15 +914,22 @@ extension MacEditorViewController {
         if range.length == 0 {
             guard markdown.hasSuffix("\n") else { return nil }
             // Row normalization must not move a paste across a hidden closing fence.
-            if textView.codeBlockPanels.contains(where: {
-                $0.range.location <= range.location && range.location <= NSMaxRange($0.range)
+            if hiddenClosingFence(at: range.location) != nil || textView.codeBlockPanels.contains(where: {
+                NSLocationInRange(range.location, $0.range)
             }) { return nil }
         }
         // A photo can occupy its own display line inside an authored paragraph.
         if let photo = renderedImages.first(where: { $0.range == range }) {
             return photo.reference.sourceRange
         }
-        return map.clipboardSourceRange(for: range, in: textView.string as NSString, pasting: markdown)
+        let selection = map.clipboardSourceRange(for: range, in: textView.string as NSString, pasting: markdown)
+        // A selected break at a panel's end can itself start a display row.
+        // Copy and replace that row without claiming the hidden closing line.
+        if range.length > 0, range.length != textView.string.utf16.count,
+           let fence = hiddenClosingFence(at: range.location), selection.location < fence.upperBound {
+            return NSRange(location: fence.upperBound, length: max(0, NSMaxRange(selection) - fence.upperBound))
+        }
+        return selection
     }
 
     func replaceMarkdownSelection(with markdown: String) -> Bool {

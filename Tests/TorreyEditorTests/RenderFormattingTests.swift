@@ -366,6 +366,77 @@ final class MacRenderFormattingTests: XCTestCase {
         XCTAssertEqual(c.text, code + "\n| x | y |")
     }
 
+    func testInsertingBeforeTheClosingMarkerOfAnEmptyBlockKeepsItOnItsOwnLine() throws {
+        let suffix = "~~~\n# Below"
+        for prefix in ["Above\n\n~~~swift\n", "Above\n\n~~~swift\n\n"] {
+            let (c, window) = editor(prefix + suffix)
+            defer { window.close() }
+            let view = c.listsEditor
+            c.goToSourceLocation(prefix.utf16.count)
+            c.setMode(.text)
+            c.setMode(.render)
+            XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count)
+            view.insertText("X", replacementRange: view.selectedRange())
+            XCTAssertEqual(c.text, prefix + "X\n" + suffix)
+            XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count + 1)
+            let undo = try XCTUnwrap(view.undoManager)
+            undo.undo()
+            XCTAssertEqual(c.text, prefix + suffix)
+            XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count)
+            undo.redo()
+            XCTAssertEqual(c.text, prefix + "X\n" + suffix)
+            XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count + 1)
+        }
+    }
+
+    func testPastedIndentBeforeEmptyBlockCloserCannotTurnFollowingHeadingIntoCode() throws {
+        let prefix = "Above\n\n~~~swift\n\n"
+        let suffix = "~~~\n# Below"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for indent in ["\t", "    "] {
+            let (c, window) = editor(prefix + suffix)
+            defer { window.close() }
+            c.setMode(.text)
+            c.goToSourceLocation(prefix.utf16.count)
+            c.setMode(.render)
+            board.clearContents()
+            XCTAssertTrue(board.setData(Data(indent.utf8), forType: .init("net.daringfireball.markdown")))
+            XCTAssertTrue(c.listsEditor.pasteMarkdown(from: board))
+            XCTAssertEqual(c.text, prefix + indent + "\n" + suffix)
+            XCTAssertTrue(c.listsEditor.string.hasSuffix("\nBelow"))
+            XCTAssertEqual(c.sourceInsertionLocation, prefix.utf16.count + indent.utf16.count)
+            let undo = try XCTUnwrap(c.listsEditor.undoManager)
+            undo.undo()
+            XCTAssertEqual(c.text, prefix + suffix)
+            undo.redo()
+            XCTAssertEqual(c.text, prefix + indent + "\n" + suffix)
+        }
+    }
+
+    func testReplacingSelectedBreakAfterPanelDoesNotSelectClosingMarker() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for code in ["x", "x\n", ""] {
+            let prefix = "Above\n\n~~~swift\n" + code + "\n~~~"
+            let source = prefix + "\n# Below"
+            let (c, window) = editor(source)
+            defer { window.close() }
+            let view = c.listsEditor
+            let start = NSMaxRange(try XCTUnwrap(view.codeBlockPanels.first).range)
+            view.setSelectedRange(NSRange(location: start, length: 1))
+            board.clearContents()
+            XCTAssertTrue(board.setData(Data("P\n".utf8), forType: .init("net.daringfireball.markdown")))
+            XCTAssertTrue(view.pasteMarkdown(from: board))
+            XCTAssertEqual(c.text, prefix + "\nP\n# Below")
+            let undo = try XCTUnwrap(view.undoManager)
+            undo.undo()
+            XCTAssertEqual(c.text, source)
+            undo.redo()
+            XCTAssertEqual(c.text, prefix + "\nP\n# Below")
+        }
+    }
+
     func testModeRoundTripKeepsBothSidesOfHiddenFenceAndReportsOnlyFinalCaret() {
         let prefix = "Above\n\n```swift\nlet value = 1"
         let suffix = "\n```\nBelow"

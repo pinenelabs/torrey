@@ -298,7 +298,7 @@ extension MacEditorViewController: NSTextViewDelegate {
             }
 
             var undoSelection = clampedRange
-            if mode == .render, !self.textView.codeBlockPanels.isEmpty {
+            if mode == .render {
                 let selection = cursorOverride.map { NSRange(location: $0, length: 0) }
                 let change = MarkdownEditing.Change(range: editRange, replacement: editReplacement, selectionAfter: selection)
                 if let protected = protectingClosingFence(change, at: affectedCharRange.location, in: source) {
@@ -728,7 +728,8 @@ extension MacEditorViewController: NSTextViewDelegate {
         var replacement = photoEdit?.replacement ?? change.replacement
         if !replacement.isEmpty, needsFrontmatterBodySeparator(at: editRange.location) { replacement = "\n" + replacement }
         let committed = MarkdownEditing.Change(range: editRange, replacement: replacement)
-        if let protected = protectingClosingFence(committed, at: change.range.location, in: snapshot.source) {
+        let protected = protectingClosingFence(committed, at: change.range.location, in: snapshot.source)
+        if let protected {
             guard protected.range.length > 0 || !protected.replacement.isEmpty else {
                 restoreDisplay(snapshot.source, renderedSelection: userSelection)
                 return
@@ -749,7 +750,8 @@ extension MacEditorViewController: NSTextViewDelegate {
                   textView.storageEditRevision &- start.storage == textView.compositionEditRevision &- start.composition else { return nil }
             return RenderComposedChange(display: change.range, replacementLength: replacement.utf16.count, revision: start.storage)
         }
-        applyFormattingSource(after, selection: NSRange(location: photoEdit?.cursor ?? (editRange.location + replacement.utf16.count), length: 0),
+        let caret = protected?.selectionAfter?.location ?? photoEdit?.cursor ?? (editRange.location + replacement.utf16.count)
+        applyFormattingSource(after, selection: NSRange(location: caret, length: 0),
                               edit: composed == nil && renderComposed == nil ? nil : (range, replacement),
                               composed: composed, renderComposed: renderComposed)
         registerFormattingUndo(snapshot.source, replacing: after,
@@ -780,14 +782,15 @@ extension MacEditorViewController: NSTextViewDelegate {
             var replacement = edit.replacement
             guard NSMaxRange(range) <= before.utf16.count else { return }
             let native = MarkdownEditing.Change(range: range, replacement: replacement)
-            if let protected = protectingClosingFence(native, at: change.range.location, in: before) {
+            let protected = protectingClosingFence(native, at: change.range.location, in: before)
+            if let protected {
                 guard protected.range.length > 0 || !protected.replacement.isEmpty else {
                     restoreDisplay(before)
                     return
                 }
                 replacement = protected.replacement
             }
-            var caret = range.location + replacement.utf16.count
+            var caret = protected?.selectionAfter?.location ?? (range.location + replacement.utf16.count)
             if !replacement.isEmpty, needsFrontmatterBodySeparator(at: range.location) {
                 replacement = "\n" + replacement
                 caret += 1
