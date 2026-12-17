@@ -32,7 +32,7 @@ nonisolated package enum RenderSpliceDecline: Error, Hashable {
 /// equal to a full `MarkdownRenderer.render` through edits and raw-block
 /// moves that each render only the windows they change.
 ///
-/// A full render builds it (`init(source:result:rawBlock:blockImages:renderer:)`).
+/// A full render builds it (`init(source:result:rawBlock:blockImages:renderer:stableLinkResolver:)`).
 /// `edit` then renders the window around an edit (`MarkdownSegments`) alone,
 /// with the window's swift-markdown facts from the fact-check reparse, checks
 /// that the window's render is the full render's slice there, and
@@ -112,6 +112,7 @@ nonisolated package struct RenderPresentation: Sendable {
     /// attributes changing inside a composed character); every edit and move
     /// then declines with `.notAuthoritative`.
     package private(set) var isAuthoritative: Bool
+    private let stableLinkResolver: Bool
     /// Whether the render composed display breaks around photos (`blockImages`).
     package let blockImages: Bool
     /// Rendered locations, in order, of the characters shown that the
@@ -150,12 +151,13 @@ nonisolated package struct RenderPresentation: Sendable {
     /// `renderer.render(source, editingBlockRange: rawBlock, blockImages: blockImages, imageRendering: ...)`.
     /// Costs one pass over the tokens and lines on top of the render.
     package init(source: String, result: MarkdownRenderer.RenderResult, rawBlock: NSRange?, blockImages: Bool,
-                renderer: MarkdownRenderer) {
+                renderer: MarkdownRenderer, stableLinkResolver: Bool = false) {
         let ns = source as NSString
         let rendered = result.attributedString.string as NSString
         let whole = NSRange(location: 0, length: ns.length)
         self.source = source
         self.blockImages = blockImages
+        self.stableLinkResolver = stableLinkResolver
         map = result.positionMap
         displayLength = result.attributedString.length
         taskItems = result.taskItems
@@ -179,7 +181,7 @@ nonisolated package struct RenderPresentation: Sendable {
         // placeholder. checkMap keeps these ranges out of splice windows.
         let wrapped = RangeSearchIndex(result.tableLayouts.filter(\.isWrapped).map(\.sourceRange))
         let paired = Self.pairsByIndex(result.sourceTokens, result.renderedTokens, wrapped: wrapped)
-        isAuthoritative = result.syntax != nil && paired && renderer.linkResolver == nil
+        isAuthoritative = result.syntax != nil && paired && (renderer.linkResolver == nil || stableLinkResolver)
             && !result.tableLayouts.contains(where: { !$0.isWrapped && !$0.isGrid && $0.requiredWidth != nil })
             && map.stageCount == (blockImages ? 2 : 1)
             && map.renderedPosition(fromSource: ns.length) == rendered.length
@@ -217,10 +219,12 @@ nonisolated package struct RenderPresentation: Sendable {
     /// Renders `source` in full with `rawBlock` raw, as Render mode shows it,
     /// and builds its state.
     package static func rendering(_ source: String, rawBlock: NSRange?, blockImages: Bool, renderer: MarkdownRenderer,
+                                 stableLinkResolver: Bool = false,
                                  imageRendering: (MarkdownImageReference) -> ImageRendering = { _ in .marker })
         -> (presentation: RenderPresentation, result: MarkdownRenderer.RenderResult) {
         let result = renderer.render(source, editingBlockRange: rawBlock, blockImages: blockImages, imageRendering: imageRendering)
-        return (RenderPresentation(source: source, result: result, rawBlock: rawBlock, blockImages: blockImages, renderer: renderer), result)
+        return (RenderPresentation(source: source, result: result, rawBlock: rawBlock, blockImages: blockImages,
+                                   renderer: renderer, stableLinkResolver: stableLinkResolver), result)
     }
 
     // MARK: - Edits
@@ -1116,7 +1120,7 @@ nonisolated package struct RenderPresentation: Sendable {
                            imageRendering: (MarkdownImageReference) -> ImageRendering = { _ in .marker },
                            display: NSAttributedString?) -> String? {
         let (expected, result) = Self.rendering(source, rawBlock: rawBlock, blockImages: blockImages, renderer: renderer,
-                                                imageRendering: imageRendering)
+                                                stableLinkResolver: stableLinkResolver, imageRendering: imageRendering)
         if let display, let difference = Self.difference(display, result.attributedString) { return difference }
         return Self.difference(self, from: expected)
     }

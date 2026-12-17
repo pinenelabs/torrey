@@ -58,6 +58,8 @@ When footnotes are enabled (`recognizesFootnotes`, off by default), rendered foo
 
 ## Incremental editing and undo
 
+In `MarkdownEditorView`, custom link resolvers and compact photos normally require a full render on each edit. Pass `stableRenderProviders: true` to let the Mac editor reuse untouched ranges. For each link target, the resolver must return the same URL and resolution state until you advance `linkRevision`. For each image expression, authorization, pixels and compact labels must remain unchanged until you advance `imageRevision`. Advance the corresponding revision in the same update that changes the answers. Leave the option off if callbacks use source offsets or depend on surrounding text. Edits that touch image expressions can still require a full render.
+
 The Mac editor updates a local range when it can verify that the rest of the display stays unchanged. UIKit hosts using the default image markers can initialize `IncrementalRender` from a full render. Leave marked text under the keyboard’s control until composition ends.
 
 1. Before native input, capture the proposed display range and replacement if available. Use UTF-16 offsets. A direct insertion can skip the delegate’s pre-edit callback.

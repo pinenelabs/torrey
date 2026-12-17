@@ -185,6 +185,59 @@ final class WikiLinkEditorTests: XCTestCase {
     // MARK: - 3. `linkResolver`, `unresolvedLinkColor`, `refreshLinks()`, & `linkRevision`
 
     func testRefreshLinksAndMarkdownEditorViewLinkRevisionUpdateAttributesLive() throws {
+        try checkLinkRevision(stable: false)
+    }
+
+    func testStableResolverRefreshesWhenLinkRevisionChanges() throws {
+        try checkLinkRevision(stable: true)
+    }
+
+    func testStableProvidersRenderDraftOnceAndShareARefresh() throws {
+        let suite = "stable-render-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = EditorSettings(defaults: defaults)
+        var ready: MacEditorViewController?
+        var photos = 0
+        let source = "See [[Topic]].\n\n![Photo](photo.png)"
+        func makeView(_ text: String, revision: Int) -> MarkdownEditorView {
+            MarkdownEditorView(
+                text: .constant(text), mode: .render, settings: settings,
+                imagePresentation: .compact, imageRevision: revision,
+                imageProvider: { _ in photos += 1; return nil }, allowsImage: { _ in true },
+                recognizesWikiLinks: true, linkRevision: revision, stableRenderProviders: true,
+                linkResolver: { _ in MarkdownResolvedLink(url: URL(string: "doc://v\(revision)")!) },
+                ready: { ready = $0 }
+            )
+        }
+        let host = NSHostingView(rootView: makeView("", revision: 1))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { ready?.finishEditingSession(); window.close() }
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let editor = try XCTUnwrap(ready)
+        settings.fontSize = 21
+        host.rootView = makeView(source, revision: 1)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.fontSize, 21)
+        XCTAssertEqual(photos, 1)
+        let before = editor.renderCount
+        host.rootView = makeView(source, revision: 2)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.renderCount, before + 1)
+        XCTAssertEqual(photos, 2)
+        let storage = try XCTUnwrap(editor.listsEditor.textStorage)
+        let topic = (storage.string as NSString).range(of: "Topic")
+        guard topic.location != NSNotFound else { return XCTFail("missing link") }
+        XCTAssertEqual((storage.attribute(.link, at: topic.location, effectiveRange: nil) as? URL)?.host, "v2")
+        XCTAssertEqual(editor.text, source)
+    }
+
+    private func checkLinkRevision(stable: Bool) throws {
         final class LinkCatalog: @unchecked Sendable {
             var existingPages: Set<String> = ["Alex Morgan"]
         }
@@ -212,6 +265,7 @@ final class WikiLinkEditorTests: XCTestCase {
                 mode: mode,
                 recognizesWikiLinks: true,
                 linkRevision: revision,
+                stableRenderProviders: stable,
                 linkResolver: resolver,
                 ready: { capturedController = $0 }
             )
@@ -261,6 +315,19 @@ final class WikiLinkEditorTests: XCTestCase {
         XCTAssertEqual(storage.attribute(.foregroundColor, at: topicLoc, effectiveRange: nil) as? NSColor, resolvedColor)
         XCTAssertEqual(storage.attribute(.underlineStyle, at: topicLoc, effectiveRange: nil) as? Int,
                        NSUnderlineStyle.single.rawValue)
+
+        XCTAssertEqual(controller.renderPresentation != nil, stable)
+        if stable {
+            XCTAssertEqual(controller.renderPresentationKey?.providers?.links, 1)
+            // The host can invalidate layout when applying a revision. The
+            // next edit must use the new link state even if it falls back.
+            controller.listsEditor.setSelectedRange(NSRange(location: storage.length, length: 0))
+            controller.listsEditor.insertText("x", replacementRange: controller.listsEditor.selectedRange())
+            XCTAssertEqual(storage.string, "See Alex and Topic.x")
+            XCTAssertEqual(storage.attribute(.underlineStyle, at: topicLoc, effectiveRange: nil) as? Int,
+                           NSUnderlineStyle.single.rawValue)
+            XCTAssertNil(controller.renderSpliceMismatch())
+        }
 
         // Also verify Lists mode `refreshLinks()` updates unresolved -> resolved cleanly.
         catalog.existingPages.remove("New Topic")

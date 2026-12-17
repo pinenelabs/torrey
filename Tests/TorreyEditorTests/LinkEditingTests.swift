@@ -267,6 +267,33 @@ final class LinkEditingTests: XCTestCase {
         XCTAssertFalse(controller.placeCaretOnLink(at: try point(of: "Read", in: view)))
     }
 
+    func testStableResolverReplacesOnlyTheHiddenLinkTarget() throws {
+        let source = "Meet [[Alex Morgan|Alex]] here."
+        let (controller, window) = editor(source, resolver: Self.resolver)
+        defer { controller.finishEditingSession(); window.close() }
+        controller.renderProviderRevision = .init(links: 1, images: 0, hasResolver: true)
+        controller.refreshLinks()
+        let view = controller.listsEditor
+        let offset = (view.string as NSString).range(of: "Alex").location + 1
+        func target() -> URL? { view.textStorage?.attribute(.link, at: offset, effectiveRange: nil) as? URL }
+        let first = try XCTUnwrap(target())
+        view.setSelectedRange(NSRange(location: offset, length: 0))
+        XCTAssertTrue(controller.editLink())
+        let popover = try XCTUnwrap(controller.linkEditor)
+        popover.loadViewIfNeeded()
+        popover.targetField.stringValue = "Other"
+        popover.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        popover.apply()
+        XCTAssertEqual(controller.text, "Meet [[Other|Alex]] here.")
+        XCTAssertEqual(view.string, "Meet Alex here.")
+        XCTAssertEqual(target()?.absoluteString, "test://page/Other")
+        view.undoManager?.undo()
+        XCTAssertEqual(controller.text, source)
+        XCTAssertEqual(target(), first)
+        view.undoManager?.redo()
+        XCTAssertEqual(target()?.absoluteString, "test://page/Other")
+    }
+
     func testEditLinkAppliesOneUndoableEditThroughTheHostBinding() throws {
         let source = "😀 Met [[Alex Morgan|Alex]] at [the cafe](https://cafe.example) today."
         let (controller, window) = editor(source, resolver: Self.resolver)

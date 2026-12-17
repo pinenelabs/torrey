@@ -73,6 +73,8 @@ extension MacEditorViewController {
         let wikiLinks: Bool
         let embeds: Bool
         let imagesEnabled: Bool
+        let compact: Bool
+        let providers: RenderProviderRevision?
         /// Colors given an alpha resolve in the current drawing appearance as they are made.
         let appearance: NSAppearance.Name
     }
@@ -84,7 +86,8 @@ extension MacEditorViewController {
                          frontmatterPresentation: frontmatterPresentation, recognizesFootnotes: recognizesFootnotes,
                          paragraphSpacing: renderer.paragraphSpacing, collapseSpacing: renderer.collapseHeaderSpacingAfterBlankLine,
                          monospace: renderer.monospaceFontFamily, wikiLinks: renderer.recognizesWikiLinks,
-                         embeds: renderer.recognizesObsidianEmbeds, imagesEnabled: imagesEnabled, appearance: currentRenderAppearance.name)
+                         embeds: renderer.recognizesObsidianEmbeds, imagesEnabled: imagesEnabled,
+                         compact: compactsImages, providers: renderProviderRevision, appearance: currentRenderAppearance.name)
     }
 
     /// Whether the Render presentation describes the storage and the source
@@ -94,10 +97,11 @@ extension MacEditorViewController {
     /// caller changed the source), the same settings, photos at the same width.
     func renderPresentationIsCurrent(revision: Int? = nil, sourceRevision: Int? = nil) -> Bool {
         guard mode == .render, renderPresentation != nil, let textView else { return false }
+        let sameWidth = compactsImages ? compactLayoutWidth == compactFragmentWidth : imageLayoutWidth == photoLayoutWidth
         return renderPresentationRevision == (revision ?? textView.storageEditRevision)
             && renderPresentationSourceRevision == (sourceRevision ?? listsSourceRevision)
             && renderPresentationKey == renderStylingKey()
-            && (renderedImages.isEmpty || imageLayoutWidth == photoLayoutWidth)
+            && (renderedImages.isEmpty || sameWidth)
     }
 
     /// A Render change to show.
@@ -133,7 +137,7 @@ extension MacEditorViewController {
         textView.cancelPhotoInteraction()
         guard renderSplicesEnabled, !legacyFullPaths, mode == .render, renderPresentation != nil,
               headingReveal == nil, findRevealBlockRange == nil, !tableExpansionIsStale(),
-              !compactsImages, linkResolver == nil else {
+              allowsRenderSplicing, !pendingLinkRefresh, !pendingImageRefresh else {
             reRender(source: source, notifyChange: notifyChange)
             return
         }
@@ -321,11 +325,18 @@ extension MacEditorViewController {
         guard presentation.rawBlock == rawBlock else {
             return "raw block \(String(describing: presentation.rawBlock)) vs \(String(describing: rawBlock))"
         }
-        let (expected, result) = RenderPresentation.rendering(source, rawBlock: rawBlock, blockImages: presentation.blockImages,
-                                                              renderer: renderer) { [self] in renderImageRendering($0) }
+        let (expected, result) = RenderPresentation.rendering(
+            source, rawBlock: rawBlock, blockImages: presentation.blockImages, renderer: renderer,
+            stableLinkResolver: renderProviderRevision != nil
+        ) { [self] in renderImageRendering($0) }
         if let difference = RenderPresentation.difference(presentation, from: expected) { return "presentation: \(difference)" }
         let display = NSMutableAttributedString(attributedString: result.attributedString)
-        addPhotos(result.images.filter { $0.rendering == .placeholder }, to: display, width: imageLayoutWidth)
+        let photos = result.images.filter { $0.rendering == .placeholder }
+        if compactsImages {
+            addCompactPhotos(photos, to: display, width: compactLayoutWidth)
+        } else {
+            addPhotos(photos, to: display, width: imageLayoutWidth)
+        }
         if let difference = RenderPresentation.difference(NSAttributedString(attributedString: storage), display) {
             return "storage: \(difference)"
         }
@@ -340,8 +351,7 @@ extension MacEditorViewController {
         if textView.codeCopyBlocks != CodeBlockCopyText.blocks(from: result.attributedString.string, codeBlockRanges: result.codeBlockRanges) {
             return "code copy blocks"
         }
-        let images = result.images.filter { $0.rendering == .placeholder }
-        if renderedImages.map({ [$0.range, $0.reference.sourceRange] }) != images.map({ [$0.range, $0.reference.sourceRange] }) {
+        if renderedImages.map({ [$0.range, $0.reference.sourceRange] }) != photos.map({ [$0.range, $0.reference.sourceRange] }) {
             return "rendered images"
         }
         if !(lastRenderedText as NSString).isEqual(to: storage.string) { return "last rendered text" }

@@ -16,6 +16,7 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
     public var recognizesObsidianEmbeds: Bool
     public var linkResolver: (@Sendable (MarkdownLinkTarget) -> MarkdownResolvedLink?)?
     public var linkRevision: Int
+    private let stableRenderProviders: Bool
     private let imagesEnabled: Bool
     private let imagePresentation: ImagePresentation?
     private let imageRevision: Int
@@ -34,6 +35,10 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
     private let onHoverLink: ((MarkdownEditorLinkHover?) -> Void)?
     private let ready: (MacEditorViewController) -> Void
 
+    /// Pass `stableRenderProviders: true` for local Render updates with a custom resolver or compact photos.
+    /// Link answers must depend only on the target until linkRevision changes.
+    /// Image authorization, pixels and labels must be independent of source
+    /// offsets and stable for a given expression until imageRevision changes.
     public init(text: Binding<String>, mode: EditorMode, settings: EditorSettings? = nil, editable: Bool = true, focusRequest: Int = 0,
                 imagesEnabled: Bool = false, imagePresentation: ImagePresentation? = nil, imageRevision: Int = 0, imageProvider: @escaping (String) -> NSImage? = { _ in nil },
                 allowsImage: @escaping (String) -> Bool = { _ in false },
@@ -48,6 +53,7 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
                 recognizesWikiLinks: Bool = false,
                 recognizesObsidianEmbeds: Bool = false,
                 linkRevision: Int = 0,
+                stableRenderProviders: Bool = false,
                 linkResolver: (@Sendable (MarkdownLinkTarget) -> MarkdownResolvedLink?)? = nil,
                 allowsLinkEditing: Bool = false,
                 onOpenLink: ((MarkdownEditorLink, NSEvent?) -> Bool)? = nil,
@@ -57,6 +63,7 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
         self.recognizesWikiLinks = recognizesWikiLinks
         self.recognizesObsidianEmbeds = recognizesObsidianEmbeds
         self.linkRevision = linkRevision
+        self.stableRenderProviders = stableRenderProviders
         self.linkResolver = linkResolver
         self.imagesEnabled = imagesEnabled
         self.imagePresentation = imagePresentation
@@ -80,6 +87,11 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
         var focusRequest = 0
         public init() {}
     }
+
+    private var providerRevision: MacEditorViewController.RenderProviderRevision? {
+        stableRenderProviders ? .init(links: linkRevision, images: imageRevision, hasResolver: linkResolver != nil) : nil
+    }
+
     public func makeNSViewController(context: Context) -> MacEditorViewController {
         let controller = MacEditorViewController()
         controller.loadViewIfNeeded()
@@ -95,6 +107,7 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
         controller.imageReferenceAllowed = imageReferenceAllowed
         controller.onImageReferencePreview = onImageReferencePreview
         controller.compactImageLabel = compactImageLabel
+        controller.renderProviderRevision = providerRevision
         controller.allowsLinkEditing = allowsLinkEditing
         controller.onOpenLink = onOpenLink
         controller.onHoverLink = onHoverLink
@@ -116,6 +129,7 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
         controller.imageReferenceAllowed = imageReferenceAllowed
         controller.onImageReferencePreview = onImageReferencePreview
         controller.compactImageLabel = compactImageLabel
+        controller.renderProviderRevision = providerRevision
         controller.allowsPhotoReordering = photoReordering
         controller.photoDropsAtBlockBoundaries = photoDropsAtBlockBoundaries
         controller.onFileDrop = fileDrop
@@ -124,21 +138,24 @@ public struct MarkdownEditorView: NSViewControllerRepresentable {
         controller.onHoverLink = onHoverLink
         // `imagePresentation`, when given, wins over `imagesEnabled`.
         controller.imagePresentation = imagePresentation ?? (imagesEnabled ? .inline : .source)
+        // Install appearance on the empty editor before the first large draft.
+        let preparingRender = stableRenderProviders && mode == .render && controller.mode == .render
+            && controller.text.isEmpty && !text.isEmpty
+        if preparingRender, let settingsValues { controller.applyEditorSettings(settingsValues) }
         if !MarkdownEditing.sameText(controller.text, text) { controller.text = text }
         controller.setMode(mode)
-        if let settingsValues { controller.applyEditorSettings(settingsValues) }
-        if context.coordinator.imageRevision != imageRevision {
-            context.coordinator.imageRevision = imageRevision
+        if !preparingRender, let settingsValues { controller.applyEditorSettings(settingsValues) }
+
+        let imagesChanged = context.coordinator.imageRevision != imageRevision
+        let linksChanged = context.coordinator.linkRevision.map { $0 != linkRevision } ?? false
+        context.coordinator.imageRevision = imageRevision
+        context.coordinator.linkRevision = linkRevision
+        // In Render, refreshing links also lays out every photo using the new
+        // callbacks. A deferred refresh after marked text does the same.
+        if imagesChanged && !(stableRenderProviders && mode == .render && linksChanged) {
             controller.refreshImages()
         }
-        if let previousLinkRevision = context.coordinator.linkRevision {
-            if previousLinkRevision != linkRevision {
-                context.coordinator.linkRevision = linkRevision
-                controller.refreshLinks()
-            }
-        } else {
-            context.coordinator.linkRevision = linkRevision
-        }
+        if linksChanged { controller.refreshLinks() }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             controller.requestEditorFocus()

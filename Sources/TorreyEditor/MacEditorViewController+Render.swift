@@ -312,6 +312,27 @@ extension MacEditorViewController {
     }
 
 
+    @discardableResult
+    func addCompactPhotos(_ images: [MarkdownRenderer.RenderedImage], to styledText: NSMutableAttributedString,
+                          width: CGFloat) -> (needed: CGFloat, clamped: Bool) {
+        var needed: CGFloat = 0
+        var clamped = false
+        for image in images {
+            // A line of text: the paragraph keeps its rendered style and no photo spacing.
+            // Its line is the column less the paragraph's indents (a quote, a list item).
+            let indents = Self.lineIndents(in: styledText, at: image.range.location, column: width)
+            let (attachment, natural) = compactImageAttachment(for: image.reference, photo: loadImage(for: image.reference),
+                                                               in: styledText, at: image.range.location,
+                                                               maxWidth: max(1, width - indents - 1))
+            let wanted = min(natural, Self.compactImageMaxWidth)
+            needed = max(needed, wanted + indents + 1)
+            if attachment.bounds.width < wanted - 0.5 { clamped = true }
+            styledText.addAttribute(.attachment, value: attachment, range: image.range)
+            styledText.addAttribute(.toolTip, value: Self.compactImageFilename(image.reference), range: image.range)
+        }
+        return (needed, clamped)
+    }
+
     /// A `.compact` photo: a square slot as tall as a line of the line's font, then its label
     /// in that font, slightly smaller, in the theme's text color dimmed, on a transparent
     /// ground so the selection highlight shows through. The slot holds `photo`'s thumbnail
@@ -483,20 +504,11 @@ extension MacEditorViewController {
         compactWidthNeeded = 0
         compactClamped = false
         compactThumbnails.beginRender()
-        for image in renderedImages where compactsImages && mode == .render {
-            // A line of text: the paragraph keeps its rendered style and no photo spacing.
-            // Its line is the column less the paragraph's indents (a quote, a list item).
-            let indents = Self.lineIndents(in: styledText, at: image.range.location, column: compactLayoutWidth)
-            let (attachment, natural) = compactImageAttachment(for: image.reference, photo: loadImage(for: image.reference),
-                                                               in: styledText, at: image.range.location,
-                                                               maxWidth: max(1, compactLayoutWidth - indents - 1))
-            let wanted = min(natural, Self.compactImageMaxWidth)
-            compactWidthNeeded = max(compactWidthNeeded, wanted + indents + 1)
-            if attachment.bounds.width < wanted - 0.5 { compactClamped = true }
-            styledText.addAttribute(.attachment, value: attachment, range: image.range)
-            styledText.addAttribute(.toolTip, value: Self.compactImageFilename(image.reference), range: image.range)
+        if compactsImages && mode == .render {
+            (compactWidthNeeded, compactClamped) = addCompactPhotos(renderedImages, to: styledText, width: compactLayoutWidth)
+        } else {
+            addPhotos(renderedImages, to: styledText, width: width)
         }
-        if !compactsImages || mode != .render { addPhotos(renderedImages, to: styledText, width: width) }
         // The text at the top of the viewport, found again through the source
         // (see `performWithoutScrolling`): the new display maps it as
         // `renderedPosition(fromSource:)` will once the state below is set.
@@ -542,10 +554,11 @@ extension MacEditorViewController {
         lastRenderedText = textView.string
         renderTaskItems = renderResult.taskItems
         renderPresentation = nil
-        if mode == .render, renderSplicesEnabled, !legacyFullPaths, !compactsImages,
-           headingReveal == nil, findRevealBlockRange == nil, linkResolver == nil {
+        if mode == .render, renderSplicesEnabled, !legacyFullPaths, allowsRenderSplicing,
+           headingReveal == nil, findRevealBlockRange == nil {
             var presentation = RenderPresentation(source: source, result: renderResult, rawBlock: rawBlock,
-                                                  blockImages: blockImages, renderer: renderer)
+                                                  blockImages: blockImages, renderer: renderer,
+                                                  stableLinkResolver: renderProviderRevision != nil)
             presentation.allowsLineStructureChanges = renderLineStructureSplices
             renderPresentation = presentation
             renderPresentationKey = renderStylingKey()

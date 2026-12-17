@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Allow Mac SwiftUI editors with stable link and image callbacks to update a local range in Render mode when using custom links or compact photos. Opt in with `stableRenderProviders: true`. Existing callers keep the default behavior.
+- Avoid redundant Mac renders when link and image revisions change together or a document replaces text during input composition.
+
 ## 0.1.1
 
 - Keep a visible Mac caret on screen when undoing or redoing a large paste and switching between Text, Highlight and Render. Leave the scroll position alone when the reader has scrolled away from the caret.

@@ -55,7 +55,7 @@ In Xcode, add `https://github.com/pinenelabs/torrey.git` as a package dependency
 For Swift Package Manager, add this entry to your package dependencies and the products you need to your target dependencies.
 
 ```swift
-.package(url: "https://github.com/pinenelabs/torrey.git", .upToNextMinor(from: "0.1.1"))
+.package(url: "https://github.com/pinenelabs/torrey.git", .upToNextMinor(from: "0.1.2"))
 ```
 
 ```swift

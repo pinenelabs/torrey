@@ -102,7 +102,9 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// The label `.compact` shows for an image; nil, or a nil or empty answer, shows
     /// `ImagePresentation.defaultCompactLabel(for:)`. Read when the text renders; call
     /// `refreshImages()` when the answers change.
-    public var compactImageLabel: ((MarkdownImageReference) -> String?)?
+    public var compactImageLabel: ((MarkdownImageReference) -> String?)? {
+        didSet { renderProviderRevision = nil }
+    }
     /// The rendered selection the last time it changed with the text showing the last render.
     var lastRenderedSelection = NSRange(location: 0, length: 0)
 
@@ -110,12 +112,20 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// The provider is asked for every image on each render, on the main thread, so it
     /// answers from memory: the same image object while a picture is unchanged, and a new
     /// object when it changes (`.compact` keeps one thumbnail per image object).
-    public var imageProvider: ((String) -> NSImage?)?
-    public var imageDestinationAllowed: ((String) -> Bool)?
+    public var imageProvider: ((String) -> NSImage?)? {
+        didSet { renderProviderRevision = nil }
+    }
+    public var imageDestinationAllowed: ((String) -> Bool)? {
+        didSet { renderProviderRevision = nil }
+    }
     public var onImagePreview: ((String) -> Void)?
     /// Optional reference-aware image callbacks; when nil, fall back to the string callbacks above.
-    public var imageReferenceProvider: ((MarkdownImageReference) -> NSImage?)?
-    public var imageReferenceAllowed: ((MarkdownImageReference) -> Bool)?
+    public var imageReferenceProvider: ((MarkdownImageReference) -> NSImage?)? {
+        didSet { renderProviderRevision = nil }
+    }
+    public var imageReferenceAllowed: ((MarkdownImageReference) -> Bool)? {
+        didSet { renderProviderRevision = nil }
+    }
     public var onImageReferencePreview: ((MarkdownImageReference) -> Void)?
     /// Called first when a click in Render mode lands on a rendered link (a standard link,
     /// wikilink or autolink), with the link and the click's event (read its modifier keys).
@@ -275,9 +285,22 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             scheduleParagraphReorderRefresh()
         }
     }
+    /// Only the SwiftUI host can vouch for this set of callbacks. Replacing
+    /// a callback directly restores the conservative full-render path.
+    struct RenderProviderRevision: Equatable {
+        let links: Int
+        let images: Int
+        let hasResolver: Bool
+    }
+    var renderProviderRevision: RenderProviderRevision?
+    var allowsRenderSplicing: Bool {
+        (!compactsImages && linkResolver == nil) || renderProviderRevision != nil
+    }
+
     /// Optional resolver for standard Markdown links and opt-in wikilinks.
     public var linkResolver: (@Sendable (MarkdownLinkTarget) -> MarkdownResolvedLink?)? {
         didSet {
+            renderProviderRevision = nil
             renderer.linkResolver = linkResolver
             proseTail = nil
             updateLinkTextAttributes()
@@ -1064,12 +1087,13 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             headingReveal = nil
             footnoteNavigation = FootnoteNavigation()
             // A composition begun on the old text names nothing in the new one, and the new
-            // text renders with the current image settings.
+            // text renders with the current link and image settings.
             compositionSnapshot = nil
             compositionStartRevisions = nil
             compositionSelection = nil
             compositionUserSelection = nil
             compositionSource = nil
+            pendingLinkRefresh = false
             pendingImageRefresh = false
             noteSourceChange()
             textView?.cancelPhotoInteraction()

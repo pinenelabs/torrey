@@ -33,6 +33,17 @@ final class WrappedTableRenderTests: XCTestCase {
         renderer.render(source, editingBlockRange: editingBlockRange)
     }
 
+    func testFullRenderComparisonKeepsStableResolverContract() throws {
+        renderer.linkResolver = { _ in MarkdownResolvedLink(url: URL(string: "doc://topic")!) }
+        let source = "A paragraph\n\nAnother paragraph\n\n[topic](topic)"
+        let (state, result) = RenderPresentation.rendering(source, rawBlock: nil, blockImages: false,
+                                                           renderer: renderer, stableLinkResolver: true)
+        XCTAssertTrue(state.isAuthoritative)
+        XCTAssertNil(state.difference(fromFullRenderBy: renderer, display: result.attributedString))
+        XCTAssertFalse(RenderPresentation.rendering(source, rawBlock: nil, blockImages: false,
+                                                     renderer: renderer).presentation.isAuthoritative)
+    }
+
     func testSpliceMovesWrappedCellTargetsAndDeclinesExpansion() throws {
         let source = "A paragraph\n\n" + Self.week + "\n\nLast paragraph"
         renderer.recognizesFootnotes = true

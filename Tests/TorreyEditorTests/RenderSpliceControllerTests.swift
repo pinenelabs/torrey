@@ -42,6 +42,66 @@ import Torrey
         return image
     }()
 
+    func testStableProvidersPreserveShiftedLinksAndPhotos() {
+        let source = "[[First]]\n\n![First](a.png)\n\nOne\n\nTwo\n\nWrite here.\n\nThree\n\nFour\n\n![Last](b.png)\n\n[[Last|Alias]]"
+        for style in [ImagePresentation.inline, .compact] {
+            let pair = Self.pair(source, showsRawBlock: false, images: true) {
+                $0.recognizesWikiLinks = true
+                $0.imagePresentation = style
+                $0.compactImageLabel = { _ in "Photo" }
+                $0.linkResolver = { _ in MarkdownResolvedLink(url: URL(string: "doc://resolved")!, isUnresolved: false) }
+                $0.renderProviderRevision = .init(links: 1, images: 1, hasResolver: true)
+            }
+            defer { pair.close() }
+            pair.perform(.caret(NSMaxRange((source as NSString).range(of: "Write"))))
+            let count = pair.current.renderSpliceCount
+            pair.perform(.type(" more"))
+            XCTAssertEqual(pair.current.renderSpliceCount, count + 1, "\(pair.current.renderDeclines)")
+            XCTAssertEqual(pair.current.renderedImages.count, 2)
+            XCTAssertEqual(pair.current.renderedLinks.count, 2)
+            XCTAssertEqual(pair.current.renderedLinks, pair.legacy.renderedLinks)
+            check(pair, "shifted \(style)")
+            pair.perform(.undo)
+            check(pair, "undo \(style)")
+            pair.perform(.redo)
+            check(pair, "redo \(style)")
+            // A fallback font may require a full render even with stable callbacks.
+            pair.perform(.type(" 🐋"))
+            check(pair, "emoji \(style)")
+
+            for editor in [pair.current, pair.legacy] {
+                editor.imageDestinationAllowed = { $0 != "b.png" }
+                editor.renderProviderRevision = .init(links: 1, images: 2, hasResolver: true)
+            }
+            XCTAssertFalse(pair.current.renderPresentationIsCurrentForTests)
+            pair.perform(.type("x"))
+            XCTAssertEqual(pair.current.renderedImages.count, 1)
+            check(pair, "authorization changed")
+            for editor in [pair.current, pair.legacy] {
+                editor.linkResolver = { _ in MarkdownResolvedLink(url: URL(string: "doc://changed")!, isUnresolved: true) }
+            }
+            let full = pair.current.renderCount
+            pair.perform(.type("y"))
+            XCTAssertGreaterThan(pair.current.renderCount, full)
+            XCTAssertNil(pair.current.renderPresentation)
+            check(pair, "unversioned resolver")
+        }
+    }
+
+    func testCompactPhotosWithoutStableProvidersStillRenderInFull() {
+        let pair = Self.pair("Write here.\n\n![Photo](a.png)", showsRawBlock: false, images: true) {
+            $0.imagePresentation = .compact
+            $0.compactImageLabel = { String($0.sourceRange.location) }
+        }
+        defer { pair.close() }
+        pair.perform(.caret(2))
+        let full = pair.current.renderCount
+        pair.perform(.type("x"))
+        XCTAssertGreaterThan(pair.current.renderCount, full)
+        XCTAssertNil(pair.current.renderPresentation)
+        check(pair, "position-dependent label")
+    }
+
     func testBodyTypingWithFootnotesAndMetadataEnabled() {
         let source = "---\ntags: [work]\n---\n\n# Title\n\nWrite here today.\n\nA note[^a].\n\n[^a]: More\n\nEnd"
         for style in [FrontmatterPresentation.collapsed, .expanded] {
@@ -104,15 +164,119 @@ import Torrey
 
     // MARK: - Random editing
 
+    private static func useStableProviders(_ editor: MacEditorViewController, revision: Int) {
+        editor.recognizesWikiLinks = true
+        editor.recognizesObsidianEmbeds = true
+        editor.imagePresentation = .compact
+        editor.linkResolver = { target in
+            let page: String
+            switch target {
+            case .wiki(_, let name, _, _): page = name
+            case .standard(let destination): page = destination
+            }
+            let url = URL(string: "doc://v\(revision)")!.appendingPathComponent(page)
+            return MarkdownResolvedLink(url: url, isUnresolved: page == "Missing")
+        }
+        editor.imageDestinationAllowed = { $0 != "deferred.png" || revision > 1 }
+        editor.renderProviderRevision = .init(links: revision, images: revision, hasResolver: true)
+    }
+
+    func testStableProvidersChangeDuringComposition() throws {
+        let source = "Write here.\n\nOne\n\nTwo\n\n![late](deferred.png)\n\n[[First|Topic]]"
+        let pair = Self.pair(source, showsRawBlock: false, images: true) { Self.useStableProviders($0, revision: 1) }
+        defer { pair.close() }
+        pair.perform(.caret(5))
+        for editor in [pair.current, pair.legacy] {
+            let view = editor.listsEditor
+            XCTAssertTrue(editor.renderedImages.isEmpty)
+            view.setMarkedText("e", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+            Self.useStableProviders(editor, revision: 2)
+            editor.refreshImages()
+            editor.refreshLinks()
+            XCTAssertTrue(view.hasMarkedText())
+            XCTAssertTrue(editor.pendingImageRefresh && editor.pendingLinkRefresh)
+            view.insertText("é", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        pair.settle()
+        let editor = pair.current
+        XCTAssertEqual(editor.text, source.replacingOccurrences(of: "Write", with: "Writeé"))
+        XCTAssertFalse(editor.pendingImageRefresh || editor.pendingLinkRefresh)
+        XCTAssertEqual(editor.renderedImages.count, 1)
+        let view = editor.listsEditor
+        let range = (view.string as NSString).range(of: "Topic")
+        XCTAssertNotEqual(range.location, NSNotFound)
+        if range.location != NSNotFound {
+            XCTAssertEqual((view.textStorage?.attribute(.link, at: range.location, effectiveRange: nil) as? URL)?.absoluteString,
+                           "doc://v2/First")
+        }
+        check(pair, "committed composition with new providers")
+        pair.perform(.undo)
+        check(pair, "undo with new providers")
+    }
+
+    func testReplacingDocumentDuringCompositionConsumesDeferredRefreshes() {
+        let pair = Self.pair("Old text.\n\n[[First]]", showsRawBlock: false, images: true) {
+            Self.useStableProviders($0, revision: 1)
+        }
+        defer { pair.close() }
+        let replacement = "Write here.\n\nOne\n\nTwo\n\n![late](deferred.png)\n\n[[Second|Topic]]"
+        pair.perform(.caret(3))
+        // Both hosts install the same providers. Only the first asks for a
+        // refresh before the swap. AppKit can unmark synchronously during the
+        // swap, but draining the old request must not add a full render.
+        var swapRenders: [Int] = []
+        for editor in [pair.current, pair.legacy] {
+            let view = editor.listsEditor
+            view.setMarkedText("e", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+            Self.useStableProviders(editor, revision: 2)
+            if editor === pair.current {
+                editor.refreshLinks()
+                editor.refreshImages()
+                XCTAssertTrue(editor.pendingLinkRefresh && editor.pendingImageRefresh)
+            }
+            let renders = editor.renderCount
+            editor.text = replacement
+            swapRenders.append(editor.renderCount - renders)
+            XCTAssertFalse(editor.pendingLinkRefresh || editor.pendingImageRefresh)
+            XCTAssertEqual(editor.renderedImages.count, 1)
+            let range = (view.string as NSString).range(of: "Topic")
+            XCTAssertNotEqual(range.location, NSNotFound)
+            if range.location != NSNotFound {
+                let link = view.textStorage?.attribute(.link, at: range.location, effectiveRange: nil) as? URL
+                XCTAssertEqual(link?.absoluteString, "doc://v2/Second")
+            }
+        }
+        XCTAssertEqual(swapRenders[0], swapRenders[1])
+        pair.settle()
+        pair.perform(.caret(5))
+        let before = pair.current.renderSpliceCount
+        pair.perform(.type(" more"))
+        XCTAssertEqual(pair.current.renderSpliceCount, before + 1, "\(pair.current.renderDeclines)")
+        XCTAssertEqual(pair.current.text, replacement.replacingOccurrences(of: "Write", with: "Write more"))
+        check(pair, "document replaced during composition")
+    }
+
     func testRandomEditingMatchesTheFullPath() {
-        let sources = EditorStorageSwapTests.corpus + Self.renderCases + Self.unicode
+        checkRandomEditing(stable: false)
+    }
+
+    func testRandomEditingWithStableProvidersMatchesTheFullPath() {
+        checkRandomEditing(stable: true)
+    }
+
+    private func checkRandomEditing(stable: Bool) {
+        let rich = "- [[First|First link]]\n- [Other](second)\n\n> [[Missing]]\n\n![Photo](photo.png)\n\n"
+            + "| Name | URL |\n| --- | --- |\n| [[First]] | [Details](third) |\n\nWrite here."
+        let sources = (stable ? [rich] : []) + EditorStorageSwapTests.corpus + Self.renderCases + Self.unicode
             + [HighlightSpliceControllerTests.taskDocument, LargeMarkdownFixture.document(scale: 0.005)]
         var random = SeededRandom(seed: 0x5E11)
         var steps = 0
         var declines: [String: Int] = [:]
         var splices = 0, moves = 0
         for (index, source) in sources.enumerated() {
-            let pair = Self.pair(source, images: index % 3 == 1)
+            let pair = Self.pair(source, images: stable || index % 3 == 1) {
+                if stable { Self.useStableProviders($0, revision: 1) }
+            }
             defer { pair.close() }
             let last = index == sources.count - 1
             for step in 0..<(last ? 60 : 22) {
