@@ -934,7 +934,7 @@ extension MacEditorViewController {
         guard mode == .render, textView.selectedRanges.count == 1, !textView.hasMarkedText(),
               let map = currentPositionMap else { return nil }
         if range.length == 0 {
-            guard markdown.hasSuffix("\n") else { return nil }
+            guard PositionMap.pasteEndsInLineBreak(markdown) else { return nil }
             // Row normalization must not move a paste across a hidden closing fence.
             if hiddenClosingFence(at: range.location) != nil || textView.codeBlockPanels.contains(where: {
                 $0.range.location <= range.location && range.location <= NSMaxRange($0.range)

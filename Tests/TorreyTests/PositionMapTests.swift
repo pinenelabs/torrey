@@ -26,6 +26,17 @@ final class PositionMapTests: XCTestCase {
                        NSRange(location: 0, length: 10))
     }
 
+    func testCompleteRowPastePrecedesHiddenPrefixForEveryLineEnding() {
+        let map = PositionMap(removals: [(sourceOffset: 0, length: 2)])
+        let caret = NSRange(location: 0, length: 0)
+        for text in ["Before\n", "Before\r", "Before\r\n", "Before", "Before\r\nmore", ""] {
+            let expected = NSRange(location: text.last?.isNewline == true ? 0 : 2, length: 0)
+            XCTAssertEqual(map.clipboardSourceRange(for: caret, in: "Heading", pasting: text), expected)
+            XCTAssertEqual(map.clipboardSourceRange(for: caret, in: "Heading", pasting: text,
+                                                    codeBlockPanels: []), expected)
+        }
+    }
+
     func testClipboardSelectionOwnsOnlyCompleteRowBoundaries() {
         let source = "Intro\n## Heading **bold**\n> Next"
         let renderer = MarkdownRenderer()

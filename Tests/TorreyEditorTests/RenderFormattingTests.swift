@@ -247,12 +247,28 @@ final class MacRenderFormattingTests: XCTestCase {
         }
     }
 
+    func testMarkdownRowPasteKeepsHeadingAndLineEnding() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for ending in ["\n", "\r", "\r\n", ""] {
+            let (c, window) = editor("# Heading")
+            defer { window.close() }
+            let insertion = "Before" + ending
+            c.listsEditor.setSelectedRange(NSRange(location: 0, length: 0))
+            board.clearContents()
+            XCTAssertTrue(board.setData(Data(insertion.utf8), forType: .init("net.daringfireball.markdown")))
+            XCTAssertTrue(c.listsEditor.pasteMarkdown(from: board))
+            let expected = ending.isEmpty ? "# BeforeHeading" : insertion + "# Heading"
+            XCTAssertEqual(Array(c.text.utf8), Array(expected.utf8))
+        }
+    }
+
     func testMarkdownPasteAtHiddenFenceUsesTheCodeCaret() throws {
         let prefix = "Above\n\n```swift\nlet value = 1"
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         for suffix in ["\n```\nBelow", "\n```"] {
-            for insertion in ["more", "more\n", "more\nnext\n"] {
+            for insertion in ["more", "more\n", "more\r", "more\r\n", "more\nnext\n"] {
                 let (c, window) = editor(prefix + suffix)
                 defer { window.close() }
                 c.goToSourceLocation(prefix.utf16.count)

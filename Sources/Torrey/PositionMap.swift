@@ -299,6 +299,13 @@ nonisolated public struct PositionMap: Sendable {
         return NSRange(location: start, length: end - start)
     }
 
+    // CRLF is one Swift Character. Inspect the final code unit to recognize
+    // all three Markdown line endings without rewriting the clipboard text.
+    package static func pasteEndsInLineBreak(_ text: String) -> Bool {
+        guard let last = text.utf16.last else { return false }
+        return last == 10 || last == 13
+    }
+
     /// Maps a clipboard selection to source. A fully selected display line owns
     /// its hidden opening and closing syntax. A selected newline ends before
     /// the next line's prefix, even when both share a display position.
@@ -316,7 +323,7 @@ nonisolated public struct PositionMap: Sendable {
             }
             // Insert complete rows before the next row's hidden Markdown prefix.
             let atLineStart = display.lineRange(for: selection).location == selection.location
-            let upstream = atLineStart && text.hasSuffix("\n")
+            let upstream = atLineStart && Self.pasteEndsInLineBreak(text)
             return NSRange(location: sourcePosition(fromRendered: selection.location, upstream: upstream), length: 0)
         }
         let start = selection.location
