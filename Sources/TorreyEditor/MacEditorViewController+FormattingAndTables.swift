@@ -250,7 +250,11 @@ extension MacEditorViewController {
         let length = textView.textStorage?.length ?? 0
         let start = min(max(0, mode.usesRenderedText ? renderedPosition(fromSource: selection.location) : selection.location), length)
         let end = min(max(start, mode.usesRenderedText ? renderedPosition(fromSource: NSMaxRange(selection)) : NSMaxRange(selection)), length)
-        if mode == .render, rawEditingBlockRange == nil, selection.length == 0,
+        // A tap at the last code character prefers the code side. Undo and
+        // Redo can explicitly restore the opposite side of that same stop.
+        if mode == .render, selection.length == 0, hiddenClosingFence(at: start)?.upperBound == selection.location {
+            renderedCodeCaret = (selection.location, start, false)
+        } else if mode == .render, rawEditingBlockRange == nil, selection.length == 0,
            selection.location >= hiddenFrontmatterLength,
            currentPositionMap?.sourcePosition(fromRendered: start) != selection.location {
             if isInGridTable(selection.location) {

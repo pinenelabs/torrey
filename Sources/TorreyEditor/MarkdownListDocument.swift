@@ -658,17 +658,14 @@ public nonisolated struct MarkdownListDocument: Sendable {
         // and separate substrings would allocate for every row and gap.
         var output = UnitBuilder(source: ns, capacity: ns.length + 2 * order.count)
         output.append(NSRange(location: 0, length: rows[0].range.location))
+        let gaps = moveGaps(for: order, in: ns)
         var selection = output.length
         for (slot, original) in order.enumerated() {
             if slot == target { selection = output.length }
             output.append(rows[original].range)
-            if slot + 1 < rows.count {
-                let gap = NSRange(location: NSMaxRange(rows[slot].range),
-                                  length: rows[slot + 1].range.location - NSMaxRange(rows[slot].range))
-                output.append(gap)
-                let needed = Self.minimumLineBreaks(between: rows[original], and: rows[order[slot + 1]])
-                let lineBreaks = Self.lineFeedCharacters(in: gap, of: ns)
-                if lineBreaks < needed { output.appendLineFeeds(needed - lineBreaks) }
+            if slot < gaps.count {
+                output.append(gaps[slot].range)
+                if gaps[slot].repeatBreak { output.append(gaps[slot].range) }
             }
         }
         let end = NSMaxRange(rows[rows.count - 1].range)
@@ -707,13 +704,6 @@ public nonisolated struct MarkdownListDocument: Sendable {
             }
         }
 
-        mutating func appendLineFeeds(_ number: Int) {
-            flush()
-            precondition(count + number <= capacity, "Lists move text overflows its buffer")
-            for index in 0..<number { buffer[count + index] = 0x0A }
-            count += number
-        }
-
         private mutating func flush() {
             guard run.length > 0 else { return }
             precondition(count + run.length <= capacity, "Lists move text overflows its buffer")
@@ -729,30 +719,60 @@ public nonisolated struct MarkdownListDocument: Sendable {
         }
     }
 
-    /// Minimum line breaks needed so moving `first` before `second` never merges them.
-    static func minimumLineBreaks(between first: Row, and second: Row) -> Int {
-        switch (first.kind, second.kind) {
-        case (.listItem, .listItem),
-             (.paragraph, .paragraph),
-             (.paragraph, .heading),
-             (.paragraph, .listItem),
-             (.heading, .paragraph),
-             (.heading, .heading),
-             (.heading, .listItem),
-             (.listItem, .heading):
-            return 1
-        default:
-            return 2
+    /// Keep each surviving pair's original separator, including whitespace on blank
+    /// lines. Reuse the displaced separators once each at the new boundaries.
+    func moveGaps(for order: [Int], in ns: NSString) -> [(range: NSRange, repeatBreak: Bool)] {
+        func gap(after index: Int) -> NSRange {
+            let start = NSMaxRange(rows[index].range)
+            return NSRange(location: start, length: rows[index + 1].range.location - start)
         }
+        func singleBreak(_ range: NSRange) -> Bool {
+            range.length == 1 || (range.length == 2 && ns.character(at: range.location) == 13
+                && ns.character(at: range.location + 1) == 10)
+        }
+        var available = Array(repeating: true, count: rows.count - 1)
+        var result = [(range: NSRange, repeatBreak: Bool)]()
+        var changed = [Int]()
+        for (left, right) in zip(order, order.dropFirst()) {
+            if right == left + 1 {
+                available[left] = false
+                result.append((gap(after: left), false))
+            } else {
+                changed.append(result.count)
+                result.append((NSRange(), needsBlankLine(after: rows[left], before: rows[right], in: ns)))
+            }
+        }
+        // Reserve existing blank lines for boundaries that need them first.
+        var wide = available.indices.filter { available[$0] && !singleBreak(gap(after: $0)) }.makeIterator()
+        for slot in changed where result[slot].repeatBreak {
+            guard let index = wide.next() else { break }
+            result[slot] = (gap(after: index), false)
+            available[index] = false
+        }
+        var remaining = available.indices.filter { available[$0] }.makeIterator()
+        for slot in changed where result[slot].range.length == 0 {
+            // Each broken adjacency supplies exactly one separator.
+            result[slot].range = gap(after: remaining.next()!)
+        }
+        return result
     }
 
-    /// How many Characters of `range` are "\n": LFs, except those ending a CRLF pair (one Character).
-    private static func lineFeedCharacters(in range: NSRange, of source: NSString) -> Int {
-        var count = 0
-        for index in range.location..<NSMaxRange(range) where source.character(at: index) == 0x0A {
-            if index == range.location || source.character(at: index - 1) != 0x0D { count += 1 }
+    /// Only separate new neighbours when Markdown would absorb one into the other.
+    private func needsBlankLine(after first: Row, before second: Row, in ns: NSString) -> Bool {
+        switch (first.kind, second.kind) {
+        case (.listItem, .paragraph), (.quote, .paragraph), (.quote, .quote), (.table, .table):
+            return true
+        case (.paragraph, .rule), (.paragraph, .paragraph):
+            // A line of dashes or equals would turn the preceding text into a heading.
+            let unit = ns.character(at: second.range.location)
+            guard unit == 45 || unit == 61 || unit == 32 || unit == 9 else { return false }
+            return Self.isSetextUnderline(ns.substring(with: second.range).trimmingCharacters(in: .whitespaces))
+        case (.paragraph, .listItem):
+            // Only an ordered list starting at 1 can interrupt a paragraph.
+            return second.marker != "•" && second.marker != "1." && second.marker != "1)"
+        default:
+            return false
         }
-        return count
     }
 
     /// A replacement of `range` of a source by `replacement`, and the source

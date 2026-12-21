@@ -154,6 +154,8 @@ extension MacEditorViewController {
     func findBarVisibilityChanged(_ visible: Bool) {
         guard visible != isFindBarShown else { return }
         isFindBarShown = visible
+        // The format bar keeps clear of the find bar.
+        scheduleSelectionFormatBarUpdate()
         if mode == .render, isViewLoaded,
            textView.tableLayouts.contains(where: { $0.isWrapped || ($0.requiredWidth != nil && !$0.isGrid) }) {
             refreshImages()
@@ -761,7 +763,7 @@ extension MacEditorViewController {
     }
 
     // The last code line and the end of the hidden closing fence share a stop.
-    private func hiddenClosingFence(at rendered: Int) -> Range<Int>? {
+    func hiddenClosingFence(at rendered: Int) -> Range<Int>? {
         guard mode == .render, let map = currentPositionMap else { return nil }
         let start = map.sourcePosition(fromRendered: rendered, upstream: true)
         let end = map.sourcePosition(fromRendered: rendered)
@@ -843,7 +845,7 @@ extension MacEditorViewController {
             textView.setSelectedRange(range)
             // The selection delegate clears the old affinity synchronously.
             // Restore the requested side before notifying the host.
-            if let fence = hiddenClosingFence(at: range.location), fence.lowerBound == location,
+            if let fence = hiddenClosingFence(at: range.location), (fence.lowerBound == location || fence.upperBound == location),
                textView.selectedRange() == range {
                 renderedCodeCaret = (location, range.location, false)
                 expansionSelection = NSRange(location: location, length: 0)
@@ -989,6 +991,11 @@ extension MacEditorViewController {
     /// Convert a rendered NSRange to source, using direct arithmetic inside the raw block.
     func sourceRange(fromRendered range: NSRange, insertingLineBreak: Bool = false) -> NSRange {
         guard mode.usesRenderedText else { return range }
+        if mode == .render, range.length == 0, renderedCodeCaret?.rendered != range.location,
+           let map = currentPositionMap, let display = textView.textStorage?.mutableString,
+           let inside = map.codeBlockInsertionPosition(fromRendered: range.location, in: display, panels: textView.codeBlockPanels) {
+            return NSRange(location: inside, length: 0)
+        }
         if mode == .render, showSyntaxForActiveBlock || insertingLineBreak, range.length == 0,
            let headingStart = headingSourceStarts[range.location] {
             return NSRange(location: headingStart, length: 0)

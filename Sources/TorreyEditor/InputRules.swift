@@ -120,10 +120,7 @@ public enum InputRules {
         guard let (content, range) = line(at: selection.location, in: source) else { return nil }
 
         func markerLength(_ body: String) -> Int {
-            let bounds = NSRange(location: 0, length: body.utf16.count)
-            if let task = taskReturnRegex.firstMatch(in: body, range: bounds) { return task.range.length }
-            if isEmptyTaskLine(body) { return body.utf16.count }
-            return listPrefixLength(body)
+            fullListPrefixLength(body)
         }
         let width = markerLength(content)
         if kind == .paragraph {
@@ -194,8 +191,19 @@ public enum InputRules {
         range: NSRange,
         tabWidth: Int
     ) -> TabAction? {
+        handleTab(in: text, range: range, tabWidth: tabWidth, startingAt: 0)
+    }
+
+    public static func handleTab(
+        in text: String,
+        range: NSRange,
+        tabWidth: Int,
+        startingAt bodyStart: Int
+    ) -> TabAction? {
         guard let (lineContent, lineRange) = line(at: range.location, in: text),
-              isListLine(lineContent) else { return nil }
+              lineRange.location >= bodyStart,
+              !MarkdownEditing.isInsideFence(text, at: lineRange.location, startingAt: bodyStart),
+              fullListPrefixLength(lineContent) > 0 else { return nil }
 
         let indent = String(repeating: " ", count: tabWidth)
         let indented = indent + lineContent
@@ -218,35 +226,97 @@ public enum InputRules {
         range: NSRange,
         tabWidth: Int
     ) -> TabAction? {
+        handleBackspace(in: text, range: range, tabWidth: tabWidth, startingAt: 0)
+    }
+
+    public static func handleBackspace(
+        in text: String,
+        range: NSRange,
+        tabWidth: Int,
+        startingAt bodyStart: Int
+    ) -> TabAction? {
         // Backspace arrives as replacement "" with range.length >= 1
         // Only intercept single-character deletes (no selection)
         guard range.length == 1 else { return nil }
 
         guard let (lineContent, lineRange) = line(at: range.location, in: text),
+              lineRange.location >= bodyStart,
+              !MarkdownEditing.isInsideFence(text, at: lineRange.location, startingAt: bodyStart),
               isListLine(lineContent) else { return nil }
 
         // The deletion starts one character before the caret. Comparing that
         // start would mistake deletion of the first content character for an
-        // attempt to delete the list prefix.
+        // attempt to delete the list prefix. In visible source (Text, Highlight,
+        // or revealed Render blocks), match only the list marker (`- `, `1. `)
+        // so Backspace inside `[x]` / `[ ]` edits the checkbox characters directly.
         let cursorOffsetInLine = NSMaxRange(range) - lineRange.location
         let prefixLength = listPrefixLength(lineContent)
 
         // Only intercept when the pre-edit caret is within the prefix area
-        guard cursorOffsetInLine <= prefixLength else { return nil }
+        guard prefixLength > 0, cursorOffsetInLine <= prefixLength else { return nil }
 
         // Only outdent if there's leading whitespace to remove
-        let leadingSpaces = lineContent.prefix(while: { $0 == " " }).count
-        guard leadingSpaces > 0 else { return nil }
+        let toRemove = leadingIndentRemovalLength(in: lineContent, tabWidth: tabWidth)
+        guard toRemove > 0 else { return nil }
 
-        let toRemove = min(leadingSpaces, tabWidth)
         let outdented = String(lineContent.dropFirst(toRemove))
         let newCursorOffset = max(0, cursorOffsetInLine - toRemove)
         return TabAction(replaceRange: lineRange, replacement: outdented, cursorOffset: newCursorOffset)
     }
 
+    /// Handle Backspace from anywhere inside a rendered list or task prefix:
+    /// removes one indent stop while indented, and removes the list marker once
+    /// at root level so the line becomes ordinary text.
+    public static func handleListPrefixBackspace(
+        in text: String,
+        lineStart: Int,
+        tabWidth: Int
+    ) -> (action: TabAction, removedMarker: Bool, removedOrderedMarker: Bool)? {
+        guard let (lineContent, lineRange) = line(at: lineStart, in: text) else { return nil }
+        let prefixLength = fullListPrefixLength(lineContent)
+        guard prefixLength > 0 else { return nil }
+
+        let toRemove = leadingIndentRemovalLength(in: lineContent, tabWidth: tabWidth)
+        if toRemove > 0 {
+            let action = TabAction(
+                replaceRange: NSRange(location: lineRange.location, length: toRemove),
+                replacement: "",
+                cursorOffset: prefixLength - toRemove
+            )
+            return (action, false, false)
+        }
+
+        let isOrdered = orderedListRegex.firstMatch(
+            in: lineContent, range: NSRange(location: 0, length: (lineContent as NSString).length)
+        ) != nil
+        let action = TabAction(
+            replaceRange: NSRange(location: lineRange.location, length: prefixLength),
+            replacement: "",
+            cursorOffset: 0
+        )
+        return (action, true, isOrdered)
+    }
+
+    /// Full prefix length of a list or task list line (indentation + marker +
+    /// optional `[ ]`/`[x]` checkbox + trailing horizontal whitespace), or `0`
+    /// if the line is not a list item (or is a thematic break such as `- - -`).
+    public static func fullListPrefixLength(_ line: String) -> Int {
+        guard !MarkdownListDocument.isThematicBreak(line.trimmingCharacters(in: .whitespaces)) else { return 0 }
+        let bounds = NSRange(location: 0, length: (line as NSString).length)
+        if let task = taskReturnRegex.firstMatch(in: line, range: bounds) { return task.range.length }
+        if isEmptyTaskLine(line) { return bounds.length }
+        return listPrefixLength(line)
+    }
+
+    private static func leadingIndentRemovalLength(in line: String, tabWidth: Int) -> Int {
+        if line.first == "\t" { return 1 }
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        return min(leadingSpaces, max(1, tabWidth))
+    }
+
     // MARK: - Shift-Tab Outdent
 
-    /// Handle a Shift-Tab keypress at a list item's line start.
+    /// Handle a Shift-Tab keypress on a list or task list line.
     ///
     /// - Returns: `(deleteRange, replacement)` where `deleteRange` is the leading
     ///   whitespace to remove and `replacement` is always `""`, or `nil` if not applicable.
@@ -255,14 +325,156 @@ public enum InputRules {
         range: NSRange,
         tabWidth: Int
     ) -> (deleteRange: NSRange, replacement: String)? {
+        handleShiftTab(in: text, range: range, tabWidth: tabWidth, startingAt: 0)
+    }
+
+    public static func handleShiftTab(
+        in text: String,
+        range: NSRange,
+        tabWidth: Int,
+        startingAt bodyStart: Int
+    ) -> (deleteRange: NSRange, replacement: String)? {
         guard let (lineContent, lineRange) = line(at: range.location, in: text),
-              isListLine(lineContent) else { return nil }
+              lineRange.location >= bodyStart,
+              !MarkdownEditing.isInsideFence(text, at: lineRange.location, startingAt: bodyStart),
+              fullListPrefixLength(lineContent) > 0 else { return nil }
 
-        let leadingSpaces = lineContent.prefix(while: { $0 == " " }).count
-        guard leadingSpaces > 0 else { return nil }
+        let toRemove = leadingIndentRemovalLength(in: lineContent, tabWidth: tabWidth)
+        guard toRemove > 0 else { return nil }
 
-        let toRemove = min(leadingSpaces, tabWidth)
         return (deleteRange: NSRange(location: lineRange.location, length: toRemove), replacement: "")
+    }
+
+    /// Removes one blockquote `>` level (and an optional following space/tab)
+    /// from the start of the line at `lineStart`. Returns `nil` if the line is
+    /// not a blockquote or lies inside a fenced code block / frontmatter.
+    public static func handleBlockquoteBackspace(
+        in text: String,
+        lineStart: Int,
+        startingAt bodyStart: Int = 0
+    ) -> TabAction? {
+        guard let (lineContent, lineRange) = line(at: lineStart, in: text),
+              lineRange.location >= bodyStart,
+              !MarkdownEditing.isInsideFence(text, at: lineRange.location, startingAt: bodyStart) else { return nil }
+        let ns = lineContent as NSString
+        var idx = 0
+        while idx < ns.length, idx < 3, ns.character(at: idx) == 32 { idx += 1 }
+        guard idx < ns.length, ns.character(at: idx) == 62 else { return nil } // '>'
+        var removeEnd = idx + 1
+        if removeEnd < ns.length, ns.character(at: removeEnd) == 32 || ns.character(at: removeEnd) == 9 {
+            removeEnd += 1
+        }
+        let action = TabAction(
+            replaceRange: NSRange(location: lineRange.location, length: removeEnd),
+            replacement: "",
+            cursorOffset: 0
+        )
+        return action
+    }
+
+    /// Applies a list indent/outdent change to `source` and renumbers any
+    /// enclosing ordered list block in a single atomic `MarkdownEditing.Change`.
+    public static func applyingListEditWithRenumbering(
+        in source: String,
+        range: NSRange,
+        replacement: String,
+        caret: Int
+    ) -> MarkdownEditing.Change {
+        let nsSource = source as NSString
+        guard range.location >= 0, NSMaxRange(range) <= nsSource.length else {
+            return MarkdownEditing.Change(range: range, replacement: replacement,
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        let edited = nsSource.replacingCharacters(in: range, with: replacement)
+        let nsEdited = edited as NSString
+        let clampedCaret = max(0, min(caret, nsEdited.length))
+        // Only renumber when the edited line itself is an ordered list item so
+        // indenting/outdenting a bullet or task never rewrites unrelated numbers.
+        var editedStart = 0, editedContentsEnd = 0
+        nsEdited.getLineStart(&editedStart, end: nil, contentsEnd: &editedContentsEnd,
+                              for: NSRange(location: clampedCaret, length: 0))
+        let editedLine = nsEdited.substring(with: NSRange(location: editedStart, length: editedContentsEnd - editedStart))
+        guard orderedListRegex.firstMatch(in: editedLine, range: NSRange(location: 0, length: (editedLine as NSString).length)) != nil,
+              let renumber = renumberListBlock(in: edited, around: caret) else {
+            return MarkdownEditing.Change(range: range, replacement: replacement,
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        let editedLineStart = editedStart
+        let renumbered = nsEdited.replacingCharacters(in: renumber.range, with: renumber.replacement)
+        let nsRenumbered = renumbered as NSString
+        let offsetInLine = clampedCaret - editedLineStart
+
+        // Count lines between `renumber.range.location` and `editedLineStart` using
+        // `getLineStart` so LF, CRLF, and CR-only files all map accurately.
+        var lineIndexBefore = 0
+        var scanPos = renumber.range.location
+        while scanPos < editedLineStart {
+            var nextEnd = 0
+            nsEdited.getLineStart(nil, end: &nextEnd, contentsEnd: nil, for: NSRange(location: scanPos, length: 0))
+            if nextEnd <= scanPos { break }
+            lineIndexBefore += 1
+            scanPos = nextEnd
+        }
+
+        var linePos = renumber.range.location
+        for _ in 0..<lineIndexBefore {
+            var nextEnd = 0
+            nsRenumbered.getLineStart(nil, end: &nextEnd, contentsEnd: nil,
+                                      for: NSRange(location: min(linePos, nsRenumbered.length), length: 0))
+            if nextEnd <= linePos { break }
+            linePos = nextEnd
+        }
+        let newLineRange = nsRenumbered.lineRange(for: NSRange(location: min(linePos, nsRenumbered.length), length: 0))
+        let newLineContent = nsRenumbered.substring(with: newLineRange)
+        let oldLineRange = nsEdited.lineRange(for: NSRange(location: editedLineStart, length: 0))
+        let oldLineContent = nsEdited.substring(with: oldLineRange)
+        let lengthDelta = (newLineContent as NSString).length - (oldLineContent as NSString).length
+        let newCaret = min(nsRenumbered.length, max(newLineRange.location, newLineRange.location + offsetInLine + lengthDelta))
+        if let diff = MarkdownEditing.difference(from: source, to: renumbered) {
+            return MarkdownEditing.Change(range: diff.range, replacement: diff.replacement,
+                                          selectionAfter: NSRange(location: newCaret, length: 0))
+        }
+        return MarkdownEditing.Change(range: range, replacement: replacement,
+                                      selectionAfter: NSRange(location: caret, length: 0))
+    }
+
+    /// Removes a root list marker and renumbers any ordered list block that
+    /// immediately follows the un-listed line (restarting that split tail at 1).
+    public static func applyingListMarkerRemovalWithRenumbering(
+        in source: String,
+        range: NSRange,
+        caret: Int
+    ) -> MarkdownEditing.Change {
+        let nsSource = source as NSString
+        guard range.location >= 0, NSMaxRange(range) <= nsSource.length else {
+            return MarkdownEditing.Change(range: range, replacement: "",
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        let edited = nsSource.replacingCharacters(in: range, with: "")
+        let nsEdited = edited as NSString
+        let lineRange = nsEdited.lineRange(for: NSRange(location: min(caret, nsEdited.length), length: 0))
+        let nextLineStart = NSMaxRange(lineRange)
+        guard nextLineStart < nsEdited.length else {
+            return MarkdownEditing.Change(range: range, replacement: "",
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        // Only renumber when the line directly after the un-listed item is itself an ordered item
+        // (not a separate run sitting below an unrelated bullet or task).
+        var nextContentsEnd = 0
+        nsEdited.getLineStart(nil, end: nil, contentsEnd: &nextContentsEnd, for: NSRange(location: nextLineStart, length: 0))
+        let nextLine = nsEdited.substring(with: NSRange(location: nextLineStart, length: nextContentsEnd - nextLineStart))
+        guard orderedListRegex.firstMatch(in: nextLine, range: NSRange(location: 0, length: (nextLine as NSString).length)) != nil,
+              let renumber = renumberListBlock(in: edited, around: nextLineStart, startAtOneForRoot: true) else {
+            return MarkdownEditing.Change(range: range, replacement: "",
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        let renumbered = nsEdited.replacingCharacters(in: renumber.range, with: renumber.replacement)
+        if let diff = MarkdownEditing.difference(from: source, to: renumbered) {
+            return MarkdownEditing.Change(range: diff.range, replacement: diff.replacement,
+                                          selectionAfter: NSRange(location: caret, length: 0))
+        }
+        return MarkdownEditing.Change(range: range, replacement: "",
+                                      selectionAfter: NSRange(location: caret, length: 0))
     }
 
     // MARK: - Blockquote Continuation
@@ -457,11 +669,21 @@ public enum InputRules {
     // MARK: - List Renumbering
 
     /// After indent/outdent, renumber ordered list items in the contiguous block.
-    /// Call with the text AFTER indent/outdent has been applied.
+    /// Call with the text AFTER indent/outdent has been applied. Preserves a top-level
+    /// run's existing starting number unless `startAtOneForRoot` is true; nested runs
+    /// start at 1.
     /// - Returns: (blockRange, replacement) or nil if no changes needed
     public static func renumberListBlock(
         in text: String,
         around location: Int
+    ) -> (range: NSRange, replacement: String)? {
+        renumberListBlock(in: text, around: location, startAtOneForRoot: false)
+    }
+
+    public static func renumberListBlock(
+        in text: String,
+        around location: Int,
+        startAtOneForRoot: Bool
     ) -> (range: NSRange, replacement: String)? {
         let ns = text as NSString
         guard !text.isEmpty else { return nil }
@@ -503,6 +725,13 @@ public enum InputRules {
 
         // Renumber ordered list items
         let orderedRegex = orderedListRegex
+        var minIndent = Int.max
+        for i in startIdx...endIdx {
+            let content = allLines[i].content
+            if let match = orderedRegex.firstMatch(in: content, range: NSRange(location: 0, length: (content as NSString).length)) {
+                minIndent = min(minIndent, match.range(at: 1).length)
+            }
+        }
         var countersByIndent: [Int: Int] = [:]
         var lastIndent = -1
         var anyChanged = false
@@ -514,12 +743,9 @@ public enum InputRules {
             let range = NSRange(location: 0, length: nsContent.length)
 
             if let match = orderedRegex.firstMatch(in: content, range: range),
-               match.numberOfRanges >= 6 {
+               match.numberOfRanges >= 3 {
                 let indent = nsContent.substring(with: match.range(at: 1))
                 let numberStr = nsContent.substring(with: match.range(at: 2))
-                let delimiter = nsContent.substring(with: match.range(at: 3))
-                let spacing = nsContent.substring(with: match.range(at: 4))
-                let rest = nsContent.substring(with: match.range(at: 5))
                 let indentCount = indent.count
 
                 // Clear deeper counters when at same or shallower level
@@ -528,18 +754,45 @@ public enum InputRules {
                         countersByIndent.removeValue(forKey: key)
                     }
                 }
-                lastIndent = indentCount
 
-                let counter = (countersByIndent[indentCount] ?? 0) + 1
+                // Skip renumbering past CommonMark's 9-digit ordered-list limit to avoid overflow.
+                guard numberStr.count <= 9, let parsed = Int(numberStr), parsed >= 0, parsed <= 999_999_999 else {
+                    countersByIndent.removeValue(forKey: indentCount)
+                    lastIndent = indentCount
+                    newContents.append(content)
+                    continue
+                }
+                if let existing = countersByIndent[indentCount], existing >= 999_999_999 {
+                    countersByIndent.removeValue(forKey: indentCount)
+                    lastIndent = indentCount
+                    newContents.append(content)
+                    continue
+                }
+
+                let counter: Int
+                if let existing = countersByIndent[indentCount] {
+                    counter = existing + 1
+                } else if i == currentIdx, startAtOneForRoot {
+                    counter = 1
+                } else if i == currentIdx, lastIndent >= 0, indentCount > minIndent {
+                    counter = 1
+                } else {
+                    counter = parsed
+                }
+                lastIndent = indentCount
                 countersByIndent[indentCount] = counter
 
-                if counter != Int(numberStr) { anyChanged = true }
-                newContents.append("\(indent)\(counter)\(delimiter) \(spacing)\(rest)")
+                if counter != parsed {
+                    anyChanged = true
+                    newContents.append(nsContent.replacingCharacters(in: match.range(at: 2), with: "\(counter)"))
+                } else {
+                    newContents.append(content)
+                }
             } else {
-                // Unordered/task item — track indent but don't affect ordered counters
+                // Unordered/task item — ends ordered runs at the same or deeper indent.
                 let indentCount = content.prefix(while: { $0 == " " || $0 == "\t" }).count
                 if indentCount <= lastIndent {
-                    for key in countersByIndent.keys where key > indentCount {
+                    for key in countersByIndent.keys where key >= indentCount {
                         countersByIndent.removeValue(forKey: key)
                     }
                 }
@@ -552,8 +805,21 @@ public enum InputRules {
 
         let blockStart = allLines[startIdx].start
         let blockEnd = allLines[endIdx].contentsEnd
+        var joined = ""
+        for offset in 0..<newContents.count {
+            if offset > 0 {
+                let prevLineEnd = allLines[startIdx + offset - 1].contentsEnd
+                let thisLineStart = allLines[startIdx + offset].start
+                if thisLineStart > prevLineEnd {
+                    joined += ns.substring(with: NSRange(location: prevLineEnd, length: thisLineStart - prevLineEnd))
+                } else {
+                    joined += "\n"
+                }
+            }
+            joined += newContents[offset]
+        }
         return (range: NSRange(location: blockStart, length: blockEnd - blockStart),
-                replacement: newContents.joined(separator: "\n"))
+                replacement: joined)
     }
 
     // MARK: - Private Helpers

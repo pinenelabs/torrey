@@ -41,6 +41,36 @@ final class CodeBlockPanelTests: XCTestCase {
         }
     }
 
+    func testClosingFenceInsertionOnlyAtTheLastVisibleCodeStop() throws {
+        for (prefix, suffix) in [
+            ("```swift\nlast 🌲", "\n```\nAfter"),
+            ("Before\n~~~~\nx\n", "\n~~~~\nAfter"),
+            ("```\nx", "\n```"),
+            ("```\nx\n```\n\n**bold**\n\n```\n\n", "\n```\nAfter"),
+            ("```\r\nline", "\r\n```\r\nAfter"),
+        ] {
+            let source = prefix + suffix
+            let result = MarkdownRenderer().render(source)
+            let display = result.attributedString.string as NSString
+            let panels = result.codeBlockPanels
+            let stop = NSMaxRange(try XCTUnwrap(panels.last, source).range)
+            let map = result.positionMap
+            XCTAssertEqual(map.codeBlockInsertionPosition(fromRendered: stop, in: display, panels: panels),
+                           prefix.utf16.count, source)
+            XCTAssertEqual(map.clipboardSourceRange(for: NSRange(location: stop, length: 0), in: display,
+                                                    pasting: "more\n", codeBlockPanels: panels).location,
+                           prefix.utf16.count, source)
+            XCTAssertNil(map.codeBlockInsertionPosition(fromRendered: stop + 1, in: display, panels: panels), source)
+        }
+        for source in ["```\n\n```\nAfter", "```", "```\nx", "**bold**"] {
+            let result = MarkdownRenderer().render(source)
+            let display = result.attributedString.string as NSString
+            let stop = result.codeBlockPanels.last.map { NSMaxRange($0.range) } ?? display.length
+            XCTAssertNil(result.positionMap.codeBlockInsertionPosition(fromRendered: stop, in: display,
+                                                                        panels: result.codeBlockPanels), source)
+        }
+    }
+
     func testRawEditingBlockEndsAtItsClosingFence() throws {
         for source in ["```\nx\n\n```", "```\n\n```\nAfter", "Before\n```\nx\n\n```\nAfter"] {
             let block = try XCTUnwrap(HighlightTokenizer().tokens(in: source).first { $0.kind == .codeBlock }).range

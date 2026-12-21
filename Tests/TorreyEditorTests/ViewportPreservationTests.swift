@@ -9,6 +9,32 @@ import Torrey
 @MainActor final class ViewportPreservationTests: XCTestCase {
     private static let source = LargeMarkdownFixture.document(scale: 0.06)
 
+    func testScrollingLongDocumentKeepsOnlyNearbyCopyButtonsAndQuoteBars() throws {
+        let source = (0..<1100).map { index in
+            "> A quotation\n>> Nested quotation\n\n```swift\nlet index = \(index)\n```\n\n" +
+                String(repeating: "A line of text to wrap. ", count: 4) + "\n\n"
+        }.joined()
+        let (window, controller) = Self.editor(mode: .render, source: source)
+        defer { window.close(); controller.finishEditingSession() }
+        let view = controller.listsEditor
+        XCTAssertTrue(view.anchorsViewport)
+        XCTAssertGreaterThan(view.codeCopyBlocks.count, 1000)
+        for fraction in [0.0, 0.5, 1.0, 0.25] {
+            controller.scrollToFraction(fraction)
+            settle(controller)
+            view.repositionCodeCopyButtons()
+            view.repositionBlockquoteBars()
+            let viewport = DecorationViewport(try XCTUnwrap(view.decorationWindow()))
+            let blocks = viewport.copyBlocks(view.codeCopyBlocks)
+            XCTAssertLessThan(blocks.count, 100)
+            XCTAssertEqual(Set(view.codeCopyButtons.keys), Set(blocks.indices))
+            for (index, button) in view.codeCopyButtons {
+                XCTAssertEqual(button.copyText, view.codeCopyBlocks[index].text)
+            }
+            XCTAssertEqual(view.blockquoteBarViews.count, viewport.bars(view.blockquoteBars).count)
+        }
+    }
+
     func testUnclosedPanelMeasuresOnlyItsVisibleLinesIncludingEmptyEnd() throws {
         let source = "# Code\n\n```swift\n" + String(repeating: "code line with enough text to fill the document\n", count: 4000)
         let (window, controller) = Self.editor(mode: .render, source: source)

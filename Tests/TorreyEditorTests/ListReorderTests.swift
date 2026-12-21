@@ -50,6 +50,16 @@ final class ListReorderDocumentTests: XCTestCase {
         }
     }
 
+    func testListsMovesPreserveWhitespaceBetweenRowsThatStayTogether() throws {
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = ["- a", "- b", "  ", "- c", "- d"].joined(separator: newline)
+            let moved = try XCTUnwrap(MarkdownListDocument(source).movingRow(at: 0, to: 4))
+            let expected = ["- b", "  ", "- c", "- d", "- a"].joined(separator: newline)
+            XCTAssertEqual(moved.text, expected)
+            XCTAssertEqual(moved.selection, (expected as NSString).range(of: "- a").location)
+        }
+    }
+
     func testUntouchedNeighboursKeepTheirSeparator() {
         let all = ["\n", "\r\n", "\r"]
         let source = "Intro\n\n- a\n- b\n- c\n\nOutro\n"

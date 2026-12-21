@@ -142,7 +142,14 @@ final class RenderAttributeFixingTests: XCTestCase {
         }
         let cleaned = result.cleanedText as NSString
         let bodyFont = monoFont(ofSize: 16, family: .vulfMonoCode)
+        #if os(macOS)
+        let checkboxPointSize: CGFloat = 16
+        #else
         let monoWidth = ("M" as NSString).size(withAttributes: [.font: bodyFont]).width
+        let checkboxPointSize: CGFloat = 14
+        #endif
+        let checkboxWidth = MarkdownRenderer.CheckboxImages.makeImage(checked: false, pointSize: checkboxPointSize)
+            .flatMap { $0.size.width > 0 ? $0.size.width : nil } ?? checkboxPointSize
         let tasks = result.adjustedTokens.filter { $0.kind == .taskChecked || $0.kind == .taskUnchecked }.sorted { $0.range.location < $1.range.location }
         for (token, isChecked) in zip(tasks, taskInfo) {
             let tokenText = cleaned.substring(with: token.range)
@@ -153,11 +160,16 @@ final class RenderAttributeFixingTests: XCTestCase {
             if boxRange.length == 2 { replacement.append(NSAttributedString(string: "\u{200B}")) }
             replacement.addAttributes(storage.attributes(at: boxRange.location, effectiveRange: nil), range: NSRange(location: 0, length: replacement.length))
             replacement.addAttribute(.font, value: bodyFont, range: NSRange(location: 0, length: replacement.length))
+            #if canImport(UIKit)
+            if !isChecked {
+                replacement.addAttribute(.foregroundColor, value: PlatformColor.tertiaryLabel, range: NSRange(location: 0, length: replacement.length))
+            }
+            #endif
             storage.replaceCharacters(in: boxRange, with: replacement)
             var lineStart = 0, lineEnd = 0, contentsEnd = 0
             cleaned.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: token.range.location, length: 0))
             #if !os(macOS)
-            let indent = CGFloat(tokenText.prefix { $0 == " " || $0 == "\t" }.count) * monoWidth + 14 + 2 * monoWidth
+            let indent = CGFloat(tokenText.prefix { $0 == " " || $0 == "\t" }.count) * monoWidth + checkboxWidth + 2 * monoWidth
             if let style = storage.attribute(.paragraphStyle, at: lineStart, effectiveRange: nil) as? NSParagraphStyle {
                 let updated = style.mutableCopy() as! NSMutableParagraphStyle
                 updated.headIndent = indent
@@ -172,7 +184,7 @@ final class RenderAttributeFixingTests: XCTestCase {
         #if os(macOS)
         // Render mode aligns list markers and text with the shared list layout.
         for case .listLayout(let layout, let range) in RenderedListLayout.edits(
-            tokens: result.adjustedTokens, in: storage, editingRange: nil, bodyFont: bodyFont, checkboxSize: 16) {
+            tokens: result.adjustedTokens, in: storage, editingRange: nil, bodyFont: bodyFont, checkboxSize: checkboxWidth) {
             layout.apply(to: storage, paragraph: range)
         }
         #endif

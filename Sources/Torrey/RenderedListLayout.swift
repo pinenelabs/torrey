@@ -21,6 +21,11 @@ nonisolated struct RenderedListLayout {
         var continuations: [(range: NSRange, leadingLength: Int)] = []
     }
 
+    /// Space between a list marker (checkbox, bullet, or number) and the text column.
+    static func markerGap(for bodyFont: NSFont, spaceWidth: CGFloat) -> CGFloat {
+        max(spaceWidth * 1.5, bodyFont.pointSize * 0.85)
+    }
+
     static func edits(tokens: [Token], in styled: NSAttributedString, editingRange: NSRange?,
                       bodyFont: NSFont, checkboxSize: CGFloat, listWidths: [Int: CGFloat] = [:],
                       record: ([Int: MarkdownRenderer.WideMarker]) -> Void = { _ in }) -> [MarkdownRenderer.OutputEdit] {
@@ -51,11 +56,12 @@ nonisolated struct RenderedListLayout {
         }
         record(widest)
         attachContinuations(to: &items, tokens: tokens, in: text, editingRange: editingRange)
+        let gap = markerGap(for: bodyFont, spaceWidth: spaceWidth)
         return items.flatMap { item -> [MarkdownRenderer.OutputEdit] in
             let markerIndent = CGFloat(item.columns) * spaceWidth
             let layout = Self(leadingLength: item.leadingLength, separatorRange: item.separatorRange,
                               markerIndent: markerIndent,
-                              textIndent: markerIndent + max(listWidths[item.columns] ?? checkboxSize, widest[item.columns]?.width ?? checkboxSize) + spaceWidth)
+                              textIndent: markerIndent + max(listWidths[item.columns] ?? checkboxSize, widest[item.columns]?.width ?? checkboxSize) + gap)
             let continuations = item.continuations.map { line in
                 MarkdownRenderer.OutputEdit.listLayout(
                     Self(leadingLength: line.leadingLength, separatorRange: NSRange(location: 0, length: 0),

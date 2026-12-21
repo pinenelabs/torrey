@@ -47,19 +47,39 @@ public struct IncrementalRender {
         else { return nil }
         let proposed = nativeEdit.map { MarkdownEditing.Change(range: $0.source, replacement: $0.replacement) }
         let change = MarkdownEditing.verified(proposed, for: delta, from: presentation.source, to: source) ?? delta
+        let difference = MarkdownEditing.codeUnitDifference(from: previousDisplay as NSString, to: currentDisplay as NSString)
+        let input = nativeEdit.map { MarkdownEditing.Change(range: $0.display, replacement: $0.replacement) }
+        let native = difference.map { MarkdownEditing.verified(input, for: $0, from: previousDisplay, to: currentDisplay) ?? $0 }
+        return splice(change, to: source, editingBlockRange: editingBlockRange, renderer: renderer,
+                      displayChange: native, displayLength: currentDisplay.utf16.count)
+    }
+
+    /// Apply a verified native edit directly to the presentation it came
+    /// from. The edit owns the resulting source and display, so neither
+    /// difference needs to be discovered again.
+    public mutating func edit(_ edit: NativeTextEdit.Mapped, editingBlockRange: NSRange?, renderer: MarkdownRenderer)
+        -> (range: NSRange, text: NSAttributedString, editsCodeBlock: Bool)? {
+        guard presentation.isAuthoritative, renderer.linkResolver == nil,
+              presentation.displayLength == edit.input.previousLength,
+              MarkdownEditing.sameText(presentation.source, edit.previous) else { return nil }
+        return splice(edit.change, to: edit.source, editingBlockRange: editingBlockRange, renderer: renderer,
+                      displayChange: edit.input.change, displayLength: edit.input.display.utf16.count)
+    }
+
+    private mutating func splice(_ change: MarkdownEditing.Change, to source: String, editingBlockRange: NSRange?,
+                                 renderer: MarkdownRenderer, displayChange: MarkdownEditing.Change?, displayLength: Int)
+        -> (range: NSRange, text: NSAttributedString, editsCodeBlock: Bool)? {
         var next = presentation
         guard let splice = try? next.edit(change.range, replacement: change.replacement, newSource: source,
                                           rawBlock: editingBlockRange, renderer: renderer),
               splice.storageEdits.count == 1, let edit = splice.storageEdits.first else { return nil }
 
         var range = edit.range
-        if let difference = MarkdownEditing.codeUnitDifference(from: previousDisplay as NSString, to: currentDisplay as NSString) {
-            let input = nativeEdit.map { MarkdownEditing.Change(range: $0.display, replacement: $0.replacement) }
-            let native = MarkdownEditing.verified(input, for: difference, from: previousDisplay, to: currentDisplay) ?? difference
+        if let native = displayChange {
             guard native.range.location >= range.location, NSMaxRange(native.range) <= NSMaxRange(range) else { return nil }
             range.length += native.replacement.utf16.count - native.range.length
         }
-        guard NSMaxRange(range) <= (currentDisplay as NSString).length else { return nil }
+        guard NSMaxRange(range) <= displayLength else { return nil }
         presentation = next
         return (range, edit.replacement, splice.editsCodeBlock)
     }

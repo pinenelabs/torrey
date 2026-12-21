@@ -76,7 +76,7 @@ public enum MarkdownEditing {
         return proposed
     }
 
-    private static func splitsSurrogatePair(at offset: Int, in text: NSString) -> Bool {
+    static func splitsSurrogatePair(at offset: Int, in text: NSString) -> Bool {
         offset > 0 && offset < text.length && UTF16.isTrailSurrogate(text.character(at: offset))
     }
 
@@ -631,5 +631,330 @@ public enum MarkdownEditing {
         }
         let start = mapped(selection.location)
         return NSRange(location: start, length: max(0, mapped(NSMaxRange(selection)) - start))
+    }
+
+    // MARK: - Render-Mode Hidden Syntax Guards
+
+    /// True when deleting `range` (from a collapsed Backspace, Forward Delete, or
+    /// word-delete such as ⌥⌫) would break a hidden fenced code block's opening or
+    /// closing fence. Only protects fence lines that are currently hidden (not inside
+    /// `rawBlock`).
+    public static func wouldBreakHiddenCodeFence(
+        deleting range: NSRange,
+        in text: String,
+        rawBlock: NSRange? = nil,
+        startingAt bodyStart: Int = 0
+    ) -> Bool {
+        let ns = text as NSString
+        guard range.length > 0, range.location >= max(0, bodyStart), NSMaxRange(range) <= ns.length else { return false }
+
+        func lineIsEmpty(at location: Int) -> Bool {
+            guard location >= 0, location < ns.length else { return true }
+            var start = 0, contentsEnd = 0
+            ns.getLineStart(&start, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: location, length: 0))
+            return contentsEnd == start
+        }
+        func lineIsBlank(at location: Int) -> Bool {
+            guard location >= 0, location < ns.length else { return true }
+            var start = 0, contentsEnd = 0
+            ns.getLineStart(&start, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: location, length: 0))
+            return ns.substring(with: NSRange(location: start, length: contentsEnd - start))
+                .allSatisfy { $0 == " " || $0 == "\t" }
+        }
+        func isHidden(_ lineRange: NSRange) -> Bool {
+            rawBlock.map { NSIntersectionRange($0, lineRange).length == 0 } ?? true
+        }
+
+        let deleted = ns.substring(with: range)
+        let isSingleBreak = deleted == "\n" || deleted == "\r\n" || deleted == "\r"
+        let blocks = FencedCodeBlock.blocks(in: ns, startingAt: max(0, bodyStart))
+
+        for block in blocks {
+            let openingLine = ns.lineRange(for: NSRange(location: block.range.location, length: 0))
+            let closingLine = block.closingLine.map { ns.lineRange(for: NSRange(location: $0.location, length: 0)) }
+
+            if isSingleBreak {
+                // Opening fence must stay at column 0: even spaces/tabs on the preceding line would break it.
+                if isHidden(openingLine), NSMaxRange(range) == block.range.location {
+                    if !lineIsEmpty(at: range.location) { return true }
+                }
+                if let closing = block.closingLine, let closingLine, isHidden(closingLine) {
+                    if NSMaxRange(range) == closing.location {
+                        if range.location >= block.content.location, !lineIsEmpty(at: range.location) {
+                            return true
+                        }
+                    }
+                    if range.location >= closing.location && NSMaxRange(range) == NSMaxRange(closingLine) {
+                        if NSMaxRange(closingLine) < ns.length, !lineIsBlank(at: NSMaxRange(closingLine)) {
+                            return true
+                        }
+                    }
+                }
+            } else {
+                // Multi-character collapsed deletion (e.g. Option+Backspace after a code block):
+                // never delete one hidden fence while leaving its partner orphaned.
+                let touchesOpening = isHidden(openingLine) && NSIntersectionRange(range, openingLine).length > 0
+                let touchesClosing = closingLine.map { isHidden($0) && NSIntersectionRange(range, $0).length > 0 } ?? false
+                if touchesOpening != touchesClosing {
+                    return true
+                }
+                if isHidden(openingLine), NSMaxRange(range) == block.range.location, !lineIsEmpty(at: range.location) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Extracts the label range inside a Markdown link `[label](url)` or
+    /// reference link `[label][ref]` / `[label][]` / `[label]`, handling nested
+    /// parentheses in URLs.
+    private static func linkLabelRange(in raw: String) -> NSRange? {
+        let ns = raw as NSString
+        guard ns.length >= 3, ns.character(at: 0) == 91 else { return nil } // '['
+        var depth = 0
+        var i = 0
+        while i < ns.length {
+            let ch = ns.character(at: i)
+            if ch == 92 { i += 2; continue } // '\\'
+            if ch == 91 { depth += 1 }       // '['
+            else if ch == 93 {               // ']'
+                depth -= 1
+                if depth == 0 {
+                    let length = i - 1
+                    return length > 0 ? NSRange(location: 1, length: length) : nil
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// When deleting `range` in Render mode (syntax hidden) would empty an inline
+    /// emphasis/code/strikethrough span, Markdown link, or wikilink, expands `range`
+    /// to remove the enclosing delimiters so orphaned raw syntax never leaks.
+    public static func expandingEmptyInlineWrapperDeletion(
+        deleting range: NSRange,
+        in text: String,
+        recognizesWikiLinks: Bool = false,
+        extraLinkRanges: [NSRange] = [],
+        startingAt bodyStart: Int = 0
+    ) -> NSRange? {
+        let ns = text as NSString
+        guard range.length > 0, range.location >= max(0, bodyStart), NSMaxRange(range) <= ns.length else { return nil }
+        guard ns.substring(with: range).rangeOfCharacter(from: .newlines) == nil else { return nil }
+        guard !isInsideFence(text, at: range.location, startingAt: bodyStart) else { return nil }
+
+        var lineStart = 0, lineEnd = 0, contentsEnd = 0
+        ns.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
+                        for: NSRange(location: range.location, length: 0))
+        guard NSMaxRange(range) <= contentsEnd else { return nil }
+        let lineContent = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        let nsLine = lineContent as NSString
+
+        let tokenizer = HighlightTokenizer()
+        tokenizer.recognizesWikiLinks = recognizesWikiLinks
+        var tokens = tokenizer.tokens(in: lineContent)
+        for linkRange in extraLinkRanges where linkRange.location >= lineStart && NSMaxRange(linkRange) <= contentsEnd {
+            let localLink = NSRange(location: linkRange.location - lineStart, length: linkRange.length)
+            if !tokens.contains(where: { $0.kind == .link && $0.range == localLink }) {
+                tokens.append(Token(range: localLink, kind: .link))
+            }
+        }
+
+        var local = NSRange(location: range.location - lineStart, length: range.length)
+        var expanded = false
+
+        func innerRange(of token: Token) -> NSRange? {
+            guard NSMaxRange(token.range) <= nsLine.length else { return nil }
+            let raw = nsLine.substring(with: token.range)
+            switch token.kind {
+            case .bold:
+                guard token.range.length > 4 else { return nil }
+                return NSRange(location: token.range.location + 2, length: token.range.length - 4)
+            case .boldItalic:
+                guard token.range.length > 6 else { return nil }
+                return NSRange(location: token.range.location + 3, length: token.range.length - 6)
+            case .italic:
+                guard token.range.length > 2 else { return nil }
+                return NSRange(location: token.range.location + 1, length: token.range.length - 2)
+            case .strikethrough:
+                guard token.range.length > 4 else { return nil }
+                return NSRange(location: token.range.location + 2, length: token.range.length - 4)
+            case .codeInline:
+                let ticks = raw.prefix(while: { $0 == "`" }).count
+                guard ticks > 0, token.range.length > ticks * 2 else { return nil }
+                var inner = NSRange(location: token.range.location + ticks, length: token.range.length - ticks * 2)
+                // CommonMark strips one leading and one trailing space from padded code spans (`` Q ``).
+                let content = nsLine.substring(with: inner)
+                if inner.length >= 3, content.hasPrefix(" "), content.hasSuffix(" "),
+                   content.contains(where: { $0 != " " }) {
+                    inner = NSRange(location: inner.location + 1, length: inner.length - 2)
+                }
+                return inner
+            case .link:
+                guard let label = linkLabelRange(in: raw) else { return nil }
+                return NSRange(location: token.range.location + label.location, length: label.length)
+            case .wikiLink:
+                guard let wiki = MarkdownWikiLink.parse(token: raw as NSString) else { return nil }
+                return NSRange(location: token.range.location + wiki.keptRange.location, length: wiki.keptRange.length)
+            default:
+                return nil
+            }
+        }
+
+        var changed = true
+        while changed {
+            changed = false
+            for token in tokens {
+                guard let inner = innerRange(of: token) else { continue }
+                let coversInner = local.location <= inner.location && NSMaxRange(local) >= NSMaxRange(inner)
+                let staysInsideOrCrosses = NSIntersectionRange(local, token.range).length > 0
+                if coversInner && staysInsideOrCrosses {
+                    let union = NSUnionRange(local, token.range)
+                    if union != local {
+                        local = union
+                        expanded = true
+                        changed = true
+                    }
+                }
+            }
+        }
+
+        guard expanded else { return nil }
+        return NSRange(location: lineStart + local.location, length: local.length)
+    }
+
+    private static let hiddenHeadingPrefixRegex = try! NSRegularExpression(pattern: #"^ {0,3}#{1,6}[ \t]+"#)
+    private static let hiddenBlockquotePrefixRegex = try! NSRegularExpression(pattern: #"^ {0,3}(?:>[ \t]*)+"#)
+
+    /// True when the line at `lineStart` is a rendered list continuation line:
+    /// space-indented (no leading tab), non-blank, not a block construct itself,
+    /// and contiguously following a list/task item whose indentation is strictly shallower.
+    private static func isListContinuationLine(at lineStart: Int, in ns: NSString, startingAt bodyStart: Int) -> Bool {
+        guard lineStart > bodyStart, lineStart < ns.length else { return false }
+        var contentsEnd = 0
+        ns.getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: lineStart, length: 0))
+        let line = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        let nsLine = line as NSString
+        let leadingSpaces = line.prefix(while: { $0 == " " }).count
+        guard leadingSpaces > 0, leadingSpaces < nsLine.length,
+              line.dropFirst(leadingSpaces).first != "\t",
+              !line.allSatisfy({ $0 == " " || $0 == "\t" }) else { return false }
+        let lineBounds = NSRange(location: 0, length: nsLine.length)
+        guard InputRules.fullListPrefixLength(line) == 0,
+              hiddenHeadingPrefixRegex.firstMatch(in: line, range: lineBounds) == nil,
+              hiddenBlockquotePrefixRegex.firstMatch(in: line, range: lineBounds) == nil,
+              !MarkdownListDocument.isThematicBreak(line.trimmingCharacters(in: .whitespaces)) else { return false }
+
+        // Walk upward over contiguous indented continuation lines (including tab-indented lines
+        // that `RenderedListLayout.attachContinuations` skips over) to find an enclosing list/task item.
+        var scan = lineStart
+        var minIntermediateColumns = Int.max
+        while scan > bodyStart {
+            var prevStart = 0, prevContentsEnd = 0
+            ns.getLineStart(&prevStart, end: nil, contentsEnd: &prevContentsEnd, for: NSRange(location: scan - 1, length: 0))
+            guard prevStart >= bodyStart else { return false }
+            let prev = ns.substring(with: NSRange(location: prevStart, length: prevContentsEnd - prevStart))
+            if prev.allSatisfy({ $0 == " " || $0 == "\t" }) { return false }
+            if InputRules.fullListPrefixLength(prev) > 0 {
+                let itemLeading = prev.prefix { $0 == " " || $0 == "\t" }
+                let itemColumns = itemLeading.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
+                return leadingSpaces > itemColumns && minIntermediateColumns > itemColumns
+            }
+            let nsPrev = prev as NSString
+            let prevLeading = prev.prefix { $0 == " " || $0 == "\t" }
+            let prevColumns = prevLeading.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
+            let prevBounds = NSRange(location: 0, length: nsPrev.length)
+            guard prevColumns > 0,
+                  hiddenHeadingPrefixRegex.firstMatch(in: prev, range: prevBounds) == nil,
+                  hiddenBlockquotePrefixRegex.firstMatch(in: prev, range: prevBounds) == nil,
+                  !MarkdownListDocument.isThematicBreak(prev.trimmingCharacters(in: .whitespaces)) else { return false }
+            minIntermediateColumns = min(minIntermediateColumns, prevColumns)
+            scan = prevStart
+        }
+        return false
+    }
+
+    private static func hiddenBlockPrefixLength(at lineStart: Int, in ns: NSString, startingAt bodyStart: Int) -> Int {
+        guard lineStart >= bodyStart, lineStart < ns.length else { return 0 }
+        var contentsEnd = 0
+        ns.getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: lineStart, length: 0))
+        let line = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        let nsLine = line as NSString
+        let bounds = NSRange(location: 0, length: nsLine.length)
+
+        let listLen = InputRules.fullListPrefixLength(line)
+        if listLen > 0 { return listLen }
+        if let heading = hiddenHeadingPrefixRegex.firstMatch(in: line, range: bounds) {
+            return heading.range.length
+        }
+        if let quote = hiddenBlockquotePrefixRegex.firstMatch(in: line, range: bounds) {
+            return quote.range.length
+        }
+        if isListContinuationLine(at: lineStart, in: ns, startingAt: bodyStart) {
+            return line.prefix(while: { $0 == " " }).count
+        }
+        return 0
+    }
+
+    /// When a collapsed deletion in Render mode (syntax hidden) starts at the end of a
+    /// non-blank line, crosses its line break (e.g. soft-break space in `> A\n> B`, or
+    /// `⌥⌦` into `- [ ] baz` / `1. H x`), and ends at or inside the next line's hidden
+    /// block prefix, extends the deletion to the end of that prefix so raw Markdown
+    /// markers or hidden continuation indentation never leak inline.
+    public static func expandingDeletedBreakBeforeHiddenPrefix(
+        deleting range: NSRange,
+        in text: String,
+        startingAt bodyStart: Int = 0
+    ) -> NSRange? {
+        let ns = text as NSString
+        let floor = max(0, bodyStart)
+        guard range.length > 0, range.location >= floor, NSMaxRange(range) <= ns.length else { return nil }
+        guard !isInsideFence(text, at: range.location, startingAt: floor) else { return nil }
+
+        var prevStart = 0, prevEnd = 0, prevContentsEnd = 0
+        ns.getLineStart(&prevStart, end: &prevEnd, contentsEnd: &prevContentsEnd,
+                        for: NSRange(location: range.location, length: 0))
+        // Must start at the line break of a non-blank line and cross into the next line.
+        guard range.location == prevContentsEnd, prevEnd > prevContentsEnd,
+              NSMaxRange(range) >= prevEnd, prevEnd < ns.length else { return nil }
+        let prevLine = ns.substring(with: NSRange(location: prevStart, length: prevContentsEnd - prevStart))
+        guard !prevLine.allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+        guard !isInsideFence(text, at: prevEnd, startingAt: floor) else { return nil }
+
+        let prefixLength = hiddenBlockPrefixLength(at: prevEnd, in: ns, startingAt: floor)
+        guard prefixLength > 0 else { return nil }
+        let prefixEnd = prevEnd + prefixLength
+        guard NSMaxRange(range) < prefixEnd else { return nil }
+        return NSRange(location: range.location, length: prefixEnd - range.location)
+    }
+
+    /// For Forward Delete at the end of a non-blank line in Render mode (syntax hidden),
+    /// if the next line starts with a hidden list, task, heading, blockquote, or list
+    /// continuation prefix, removes both the line break and that prefix so raw Markdown
+    /// markers or continuation indentation are not pulled inline onto the preceding text.
+    public static func forwardDeleteAcrossHiddenBlockPrefix(
+        at caret: Int,
+        in text: String,
+        startingAt bodyStart: Int = 0
+    ) -> Change? {
+        let ns = text as NSString
+        let floor = max(0, bodyStart)
+        guard caret >= floor, caret < ns.length else { return nil }
+        guard !isInsideFence(text, at: caret, startingAt: floor) else { return nil }
+
+        var lineStart = 0, lineEnd = 0, contentsEnd = 0
+        ns.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: caret, length: 0))
+        // Must be at the end of a non-blank line followed by another line.
+        let currentLine = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        guard caret == contentsEnd, !currentLine.allSatisfy({ $0 == " " || $0 == "\t" }), lineEnd < ns.length else { return nil }
+        guard !isInsideFence(text, at: lineEnd, startingAt: floor) else { return nil }
+
+        let prefixLength = hiddenBlockPrefixLength(at: lineEnd, in: ns, startingAt: floor)
+        guard prefixLength > 0 else { return nil }
+
+        let deleteRange = NSRange(location: caret, length: (lineEnd - caret) + prefixLength)
+        return Change(range: deleteRange, replacement: "", selectionAfter: NSRange(location: caret, length: 0))
     }
 }

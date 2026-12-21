@@ -188,28 +188,32 @@ import UIKit
 /// iOS has no hover concept, so this button is always visible wherever its
 /// code block is on-screen — sized as a comfortable touch target rather
 /// than the smaller hover-revealed macOS control.
-final class CodeCopyButton: UIButton {
+public final class CodeCopyButton: UIButton {
 
-    var copyText: String = "" {
-        didSet {
-            guard copyText != oldValue else { return }
-            resetToIdle()
-        }
+    public private(set) var copyText = ""
+    private var blockIndex: Int?
+
+    /// Reusing a control for a different block clears its Copy confirmation,
+    /// including when the two blocks contain identical text.
+    public func configure(index: Int, text: String) {
+        guard blockIndex != index || !MarkdownEditing.sameText(copyText, text) else { return }
+        blockIndex = index
+        copyText = text
+        if isConfirmed { resetToIdle() }
     }
 
     private var isConfirmed = false
     private var iconPointSize: CGFloat = 13
 
-    /// See the macOS branch above for why `Task`/structured concurrency is
-    /// used here instead of `Timer`/`DispatchQueue`.
+    /// Structured-concurrency handle for the "revert to idle after confirmation" delay.
     private var confirmationTask: Task<Void, Never>?
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         super.init(frame: frame)
         configure()
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         super.init(coder: coder)
         configure()
     }
@@ -228,7 +232,7 @@ final class CodeCopyButton: UIButton {
 
     // MARK: - Geometry
 
-    func applyGeometry(iconPointSize: CGFloat, cornerRadius: CGFloat) {
+    public func applyGeometry(iconPointSize: CGFloat, cornerRadius: CGFloat) {
         guard iconPointSize != self.iconPointSize || cornerRadius != layer.cornerRadius else { return }
         self.iconPointSize = iconPointSize
         layer.cornerRadius = cornerRadius

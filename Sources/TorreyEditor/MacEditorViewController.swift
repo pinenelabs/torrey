@@ -162,6 +162,22 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     var paragraphReorderWidth: CGFloat = 0
     var paragraphReorderRefreshPending = false
 
+    /// Floats a small bar of Subtitle, Heading, Checklist and Code Block buttons just above a
+    /// range selection in Text, Highlight and Render. Off by default.
+    public var showsSelectionFormatBar = false {
+        didSet {
+            guard oldValue != showsSelectionFormatBar else { return }
+            if !showsSelectionFormatBar { selectionFormatBar?.isHidden = true }
+            scheduleSelectionFormatBarUpdate()
+        }
+    }
+    /// The bar above the selection, made the first time it shows.
+    var selectionFormatBar: MacSelectionFormatBar?
+    /// Whether an update of the bar is queued (`scheduleSelectionFormatBarUpdate()`).
+    var selectionFormatBarUpdatePending = false
+    /// Test seam: the bar shows only in the key window. Windows hosted by `swift test` need
+    /// not become key, so tests turn this off.
+    var selectionFormatBarRequiresKeyWindow = true
 
     public var allowsPhotoReordering = false
     /// Opt-in for hosts importing photos as standalone Markdown blocks.
@@ -207,6 +223,9 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         (paragraphReorderHost as? NSView)?.removeFromSuperview()
         paragraphReorderHost = nil
         allowsParagraphReordering = false
+        selectionFormatBar?.removeFromSuperview()
+        selectionFormatBar = nil
+        showsSelectionFormatBar = false
         textView?.cancelFrontmatterTransition()
         textView?.cancelPhotoInteraction()
         discardEditorUndo()
@@ -365,6 +384,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
                 closeLinkEditor()
             }
             updateFindBarEditableState()
+            scheduleSelectionFormatBarUpdate()
         }
     }
     var compositionSnapshot: (source: String, visible: String)?
@@ -1232,6 +1252,8 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             self?.scheduleParagraphReorderRefresh()
             self?.footerDocument?.layoutFooter()
             if self?.onHoverLink != nil { self?.scheduleLinkHoverRefresh() }
+            // A shown bar follows its text through a restyle or reflow.
+            if self?.selectionFormatBar?.isHidden == false { self?.scheduleSelectionFormatBarUpdate() }
         }
         textView.onParagraphReorderHover = { [weak self] point in
             if #available(macOS 27, *), let host = self?.paragraphReorderHost as? ParagraphReorderHostingView {
@@ -1242,6 +1264,8 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             guard let self, !self.isMovingTextView else { return }
             self.discardEditorUndo()
         }
+        textView.onMousePressChange = { [weak self] pressed in self?.selectionFormatBarMousePressChanged(pressed) }
+        textView.onFirstResponderChange = { [weak self] in self?.scheduleSelectionFormatBarUpdate() }
         textView.allowsBulkTextChange = { [weak self] in
             guard let self else { return false }
             guard self.isEditable else { return false }
@@ -1313,7 +1337,17 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         textView.onPhotoVerticalMovement = { [weak self] in self?.finishPhotoVerticalMovement(backward: $0, previous: $1, extending: $2) }
         textView.onPhotoCommand = { [weak self] in
             guard let self else { return false }
-            return self.deleteEmptyCodeBlock($0) || self.revealHeadingMarker($0) || self.handlePhotoCommand($0)
+            if self.deleteEmptyCodeBlock($0) || self.revealHeadingMarker($0) { return true }
+            if self.handlePhotoCommand($0) {
+                if self.textView.selectedRange().length == 0 {
+                    self.clampCollapsedCaretOutOfRenderedListPrefix()
+                }
+                return true
+            }
+            return self.handleRenderedListCommand($0)
+        }
+        textView.onClampCollapsedCaret = { [weak self] in
+            self?.clampCollapsedCaretOutOfRenderedListPrefix()
         }
         textView.onFileDropTarget = { [weak self] in self?.updateFileDrop(at: $0, commit: $1) ?? false }
         textView.onFileDropEnded = { [weak self] in self?.endFileDrop() }
@@ -1425,6 +1459,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         if textView.frame.height < height { textView.setFrameSize(NSSize(width: textView.frame.width, height: height)) }
         footerDocument?.layoutFooter()
         updateTranslucentChromeLayout()
+        if selectionFormatBar?.isHidden == false { scheduleSelectionFormatBarUpdate() }
     }
 
     public override func viewDidAppear() {
@@ -1683,9 +1718,21 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         )
         scrollView.contentView.postsBoundsChangedNotifications = true
 
+        // The selection format bar shows only in the key window.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(selectionFormatBarWindowKeyDidChange(_:)), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(selectionFormatBarLiveScrollDidEnd(_:)),
+            name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
     }
 
     @objc private func scrollViewDidScroll(_ notification: Notification) {
+        // A shown bar follows its text now; the queued update also brings back a bar whose
+        // selection scrolls into view, once TextKit has laid out the new viewport.
+        if selectionFormatBar?.isHidden == false { updateSelectionFormatBar() }
+        scheduleSelectionFormatBarUpdate()
         if mode == .lists { scheduleVisibleListsRows() }
         if DebugSettings.shared.scrollLogging {
             let origin = scrollView.contentView.bounds.origin
@@ -1749,6 +1796,7 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
         // After the responder change above, which would otherwise take focus
         // back from the row's inline editor.
         beginPendingNewDocumentListsEditing()
+        scheduleSelectionFormatBarUpdate()
     }
 
     private func switchMode(from previousMode: EditorMode, to newMode: EditorMode) {

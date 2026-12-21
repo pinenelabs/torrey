@@ -120,13 +120,18 @@ final class RenderFinishingTests: XCTestCase {
             case .checkbox(let image, let range):
                 let attachment = NSTextAttachment()
                 attachment.image = image
-                attachment.bounds = CGRect(x: 0, y: (Self.bodyFont.capHeight - Self.checkboxImageSize) / 2,
-                                           width: Self.checkboxImageSize, height: Self.checkboxImageSize)
+                attachment.bounds = MarkdownRenderer.checkboxBounds(for: image, bodyFont: Self.bodyFont,
+                                                                    fallbackSize: Self.checkboxImageSize)
                 let existing = string.attributes(at: range.location, effectiveRange: nil)
                 let replacement = NSMutableAttributedString(attachment: attachment)
                 if range.length == 2 { replacement.append(NSAttributedString(string: "\u{200B}")) }
                 replacement.addAttributes(existing, range: NSRange(location: 0, length: replacement.length))
                 replacement.addAttribute(.font, value: Self.bodyFont, range: NSRange(location: 0, length: replacement.length))
+                #if canImport(UIKit)
+                if image.renderingMode == .alwaysTemplate {
+                    replacement.addAttribute(.foregroundColor, value: PlatformColor.tertiaryLabel, range: NSRange(location: 0, length: replacement.length))
+                }
+                #endif
                 string.replaceCharacters(in: range, with: replacement)
                 fix(NSRange(location: range.location, length: replacement.length))
             case .headIndent(let indent, let range):

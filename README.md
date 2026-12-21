@@ -38,6 +38,8 @@ struct NoteEditor: View {
 #endif
 ```
 
+To show formatting controls above selected text, set [`showsSelectionFormatBar`](INTEGRATION.md#appkit) on the Mac controller in the view’s `ready` closure.
+
 On iOS, bring your own UIKit text view. Use [`TextViewViewport`](INTEGRATION.md#uikit-viewport) to keep the caret visible as the keyboard moves and text reflows. The parser, renderer, position maps and editing models work on both platforms.
 
 ## Install
@@ -55,7 +57,7 @@ In Xcode, add `https://github.com/pinenelabs/torrey.git` as a package dependency
 For Swift Package Manager, add this entry to your package dependencies and the products you need to your target dependencies.
 
 ```swift
-.package(url: "https://github.com/pinenelabs/torrey.git", .upToNextMinor(from: "0.1.2"))
+.package(url: "https://github.com/pinenelabs/torrey.git", .upToNextMinor(from: "0.1.3"))
 ```
 
 ```swift

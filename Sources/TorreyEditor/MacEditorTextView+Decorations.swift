@@ -176,7 +176,7 @@ extension MacEditorTextView {
         codeCopyBlocks = []
         for area in codeCopyTrackingAreas { removeTrackingArea(area) }
         codeCopyTrackingAreas.removeAll()
-        codeCopyButtons.forEach { $0?.removeFromSuperview() }
+        codeCopyButtons.values.forEach { $0.removeFromSuperview() }
         codeCopyButtons.removeAll()
     }
 
@@ -192,18 +192,19 @@ extension MacEditorTextView {
 
         // Each BlockquoteBar is one bar at one depth; the renderer emits a
         // separate bar per nesting level, so nested quotes get parallel bars.
-        while blockquoteBarViews.count > blockquoteBars.count { blockquoteBarViews.removeLast()?.removeFromSuperview() }
-        while blockquoteBarViews.count < blockquoteBars.count { blockquoteBarViews.append(nil) }
+        let window = decorationWindow()
+        let bars = DecorationViewport(window).bars(blockquoteBars)
+        while blockquoteBarViews.count > bars.count { blockquoteBarViews.removeLast()?.removeFromSuperview() }
+        while blockquoteBarViews.count < bars.count { blockquoteBarViews.append(nil) }
 
         let baseX = textContainerOrigin.x
         let visibleRect = enclosingScrollView?.documentVisibleRect ?? bounds
-        let window = decorationWindow()
         var lineColor: CGColor?
         effectiveAppearance.performAsCurrentDrawingAppearance {
             lineColor = markdownStyle.blockquoteLineColor.cgColor
         }
 
-        for (i, bar) in blockquoteBars.enumerated() {
+        for (i, bar) in bars.enumerated() {
             // Only bars near the viewport get geometry (and a view).
             guard let range = windowed(bar.range, window) else {
                 blockquoteBarViews[i]?.isHidden = true
@@ -236,18 +237,6 @@ extension MacEditorTextView {
 
     // MARK: - Code Copy Buttons (Render Mode)
 
-    /// Matches the button slots to `codeCopyBlocks.count`. A block keeps its
-    /// button (and any confirmation it shows) while the blocks keep their
-    /// order; buttons are made only for blocks near the viewport.
-    private func syncCodeCopyButtonPool(count: Int) {
-        while codeCopyButtons.count > count {
-            codeCopyButtons.removeLast()?.removeFromSuperview()
-        }
-        while codeCopyButtons.count < count {
-            codeCopyButtons.append(nil)
-        }
-    }
-
     /// Repositions the floating copy button for each Render-mode code block
     /// and rebuilds its hover-tracking area.
     ///
@@ -266,8 +255,6 @@ extension MacEditorTextView {
     /// position after every rebuild — not solely from the next enter/exit
     /// event — keeps hover correct in that case too.
     func repositionCodeCopyButtons() {
-        syncCodeCopyButtonPool(count: codeCopyBlocks.count)
-
         for area in codeCopyTrackingAreas { removeTrackingArea(area) }
         codeCopyTrackingAreas.removeAll()
 
@@ -279,9 +266,15 @@ extension MacEditorTextView {
         let mouseLocal: CGPoint? = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) }
 
         let window = decorationWindow()
-        for (i, block) in codeCopyBlocks.enumerated() {
+        let blocks = DecorationViewport(window).copyBlocks(codeCopyBlocks)
+        // Preserve hover and Copy feedback on blocks that are still visible.
+        for index in codeCopyButtons.keys where !blocks.indices.contains(index) {
+            codeCopyButtons.removeValue(forKey: index)?.removeFromSuperview()
+        }
+        for i in blocks.indices {
+            let block = blocks[i]
             // Only blocks near the viewport get geometry (and a button).
-            guard let range = windowed(block.range, window) else {
+            guard !block.text.isEmpty, let range = windowed(block.range, window) else {
                 codeCopyButtons[i]?.hideImmediately()
                 continue
             }
@@ -435,7 +428,7 @@ extension MacEditorTextView {
         guard !codeBlockPanels.isEmpty else { return }
 
         let window = drawingWindow()
-        for codeBlock in codeBlockPanels {
+        for codeBlock in DecorationViewport(window).panels(codeBlockPanels) {
             guard let contentRect = lineBounds(for: codeBlock, window: window) else { continue }
             let panel = panelRect(for: contentRect)
             guard panel.intersects(dirtyRect) else { continue }
@@ -449,7 +442,9 @@ extension MacEditorTextView {
         guard !tableLayouts.isEmpty else { return }
 
         let window = drawingWindow()
-        for (index, layout) in tableLayouts.enumerated() {
+        let layouts = DecorationViewport(window).tables(tableLayouts)
+        for index in layouts.indices {
+            let layout = layouts[index]
             guard let fullRange = windowed(layout.fullRange, window) else { continue }
             if layout.isWrapped {
                 drawWrappedTable(layout, offset: horizontalOffset(forTableAt: index), in: dirtyRect)

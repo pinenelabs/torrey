@@ -20,18 +20,15 @@ enum LegacyListsReference {
         guard order != Array(rows.indices) else { return nil }
         let ns = document.source as NSString
         var output = ns.substring(to: rows[0].range.location)
+        let gaps = document.moveGaps(for: order, in: ns)
         var selection = output.utf16.count
         for (slot, original) in order.enumerated() {
             if slot == target { selection = output.utf16.count }
             output += ns.substring(with: rows[original].range)
-            if slot + 1 < rows.count {
-                let gap = NSRange(location: NSMaxRange(rows[slot].range),
-                                  length: rows[slot + 1].range.location - NSMaxRange(rows[slot].range))
-                var separator = ns.substring(with: gap)
-                let needed = MarkdownListDocument.minimumLineBreaks(between: rows[original], and: rows[order[slot + 1]])
-                let lineBreaks = separator.filter { $0 == "\n" }.count
-                if lineBreaks < needed { separator += String(repeating: "\n", count: needed - lineBreaks) }
+            if slot < gaps.count {
+                let separator = ns.substring(with: gaps[slot].range)
                 output += separator
+                if gaps[slot].repeatBreak { output += separator }
             }
         }
         output += ns.substring(from: NSMaxRange(rows[rows.count - 1].range))

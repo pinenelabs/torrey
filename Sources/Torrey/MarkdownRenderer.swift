@@ -800,7 +800,7 @@ nonisolated public final class MarkdownRenderer {
             }.sorted { $0.location < $1.location }
             : []
 
-        // Step 8: Build task items, replace checkboxes with SF Symbol attachments,
+        // Step 8: Build task items, replace checkboxes with vector image attachments,
         // fix indentation for text wrapping, and dim checked text
         var taskItems: [TaskItem] = []
         let nsCleanedText = result.cleanedText as NSString
@@ -812,11 +812,15 @@ nonisolated public final class MarkdownRenderer {
         let monoWidth = ("M" as NSString).size(withAttributes: [.font: bodyFont]).width
         let checkboxImageSize = styler.baseFontSize - 2
         #endif
-        // One image per kind for as long as the size holds: displays of the
-        // same source then carry attachments that compare as the same.
-        var checkboxes = checkboxImages.flatMap { $0.pointSize == checkboxImageSize ? $0 : nil }
-            ?? CheckboxImages(pointSize: checkboxImageSize)
+        // One image per kind for as long as the size and theme color hold: displays
+        // of the same source then carry attachments that compare as the same.
+        let completedColor = styler.style.completedTaskColor
+        var checkboxes = checkboxImages.flatMap {
+            $0.pointSize == checkboxImageSize && $0.completedColor.isEqual(completedColor) ? $0 : nil
+        } ?? CheckboxImages(pointSize: checkboxImageSize, completedColor: completedColor)
         defer { checkboxImages = checkboxes }
+        let checkboxWidth = checkboxes.image(checked: false)?.size.width
+            ?? CheckboxImages.sideLength(for: checkboxImageSize)
 
         for (sourceToken, adjustedToken) in placed(.taskChecked, .taskUnchecked) {
             let tokenText = nsCleanedText.substring(with: adjustedToken.range)
@@ -850,7 +854,7 @@ nonisolated public final class MarkdownRenderer {
                 isChecked: isChecked
             ))
 
-            // Replace checkbox Unicode chars with SF Symbol image attachment.
+            // Replace checkbox Unicode chars with a vector image attachment.
             // Replacement is length-preserving (2 chars → FFFC + zero-width space)
             // so task item, code block, and blockquote ranges stay valid.
             let checkboxCharRange = NSRange(
@@ -867,7 +871,7 @@ nonisolated public final class MarkdownRenderer {
                                         for: NSRange(location: adjustedToken.range.location, length: 0))
             #if !os(macOS)
             let leadingSpaces = tokenText.prefix(while: { $0 == " " || $0 == "\t" }).count
-            let indent = CGFloat(leadingSpaces) * monoWidth + checkboxImageSize + 2 * monoWidth
+            let indent = CGFloat(leadingSpaces) * monoWidth + checkboxWidth + 2 * monoWidth
             edits.append(.headIndent(indent, NSRange(location: lineStart, length: lineEnd - lineStart)))
             #endif
 
@@ -899,7 +903,7 @@ nonisolated public final class MarkdownRenderer {
         var wideMarkers: [Int: WideMarker] = [:]
         #if os(macOS)
         edits.append(contentsOf: RenderedListLayout.edits(tokens: result.adjustedTokens, in: output,
-            editingRange: renderedEditingRange, bodyFont: bodyFont, checkboxSize: checkboxImageSize,
+            editingRange: renderedEditingRange, bodyFont: bodyFont, checkboxSize: checkboxWidth,
             listWidths: listWidths, record: { wideMarkers = $0 }))
         #endif
         var footnoteOccurrences: [String: Int] = [:]
@@ -1081,36 +1085,127 @@ nonisolated public final class MarkdownRenderer {
     /// of a kind shares one image (each still gets its own attachment).
     struct CheckboxImages {
         let pointSize: CGFloat
+        let completedColor: PlatformColor
         private var images: [Bool: PlatformImage?] = [:]
 
-        init(pointSize: CGFloat) {
+        init(pointSize: CGFloat, completedColor: PlatformColor = .systemGreen) {
             self.pointSize = pointSize
+            self.completedColor = completedColor
         }
 
-        /// The SF Symbol for a checked or unchecked box, nil when unavailable.
+        /// Square side length (in points) for a rendered checkbox: `14 × 14` at
+        /// the default `12pt` body size, scaling as an integer square.
+        static func sideLength(for pointSize: CGFloat) -> CGFloat {
+            max(8, (pointSize * 14.0 / 12.0).rounded())
+        }
+
+        /// The vector checkbox image for a checked or unchecked box.
         mutating func image(checked: Bool) -> PlatformImage? {
             if let image = images[checked] { return image }
-            let image = Self.makeImage(checked: checked, pointSize: pointSize)
+            let image = Self.makeImage(checked: checked, pointSize: pointSize, completedColor: completedColor)
             images[checked] = image
             return image
         }
 
-        static func makeImage(checked isChecked: Bool, pointSize: CGFloat) -> PlatformImage? {
-            let symbolName = isChecked ? "checkmark.square.fill" : "square"
+        static func makeImage(checked isChecked: Bool, pointSize: CGFloat,
+                              completedColor: PlatformColor = .systemGreen) -> PlatformImage? {
+            let side = sideLength(for: pointSize)
+            let cornerRadius = max(2.0, (side * (3.0 / 14.0) * 2).rounded() / 2)
             #if canImport(UIKit)
-            let symbolConfig = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-            let checkboxColor: UIColor = isChecked ? .systemGreen : .secondaryLabel
-            return UIImage(systemName: symbolName, withConfiguration: symbolConfig)?
-                .withTintColor(checkboxColor, renderingMode: .alwaysOriginal)
+            let scale = max(1, UIGraphicsImageRendererFormat.default().scale)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = false
+            let renderBox: (UIColor) -> UIImage = { fillColor in
+                UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+                    let rect = CGRect(x: 0, y: 0, width: side, height: side)
+                    if isChecked {
+                        let box = UIBezierPath(roundedRect: rect, cornerRadius: cornerRadius)
+                        fillColor.setFill()
+                        box.fill()
+
+                        let check = UIBezierPath()
+                        check.move(to: CGPoint(x: side * 0.25, y: side * 0.53))
+                        check.addLine(to: CGPoint(x: side * 0.43, y: side * 0.72))
+                        check.addLine(to: CGPoint(x: side * 0.76, y: side * 0.32))
+                        check.lineWidth = max(1.5, (side * 0.135 * 2).rounded() / 2)
+                        check.lineCapStyle = .round
+                        check.lineJoinStyle = .round
+                        UIColor.white.setStroke()
+                        check.stroke()
+                    } else {
+                        let strokeWidth = max(1.0, (side / 14.0 * 2).rounded() / 2)
+                        let insetRect = rect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2)
+                        let radius = max(1.0, cornerRadius - strokeWidth / 2)
+                        let box = UIBezierPath(roundedRect: insetRect, cornerRadius: radius)
+                        box.lineWidth = strokeWidth
+                        UIColor.black.setStroke()
+                        box.stroke()
+                    }
+                }
+            }
+            if isChecked {
+                // Register light and dark variants with explicit displayScale so UIImageAsset
+                // preserves point size (never flattening a @2x/@3x backing image to @1x) and
+                // adapts live across appearance changes.
+                let asset = UIImageAsset()
+                for style in [UIUserInterfaceStyle.light, .dark] {
+                    let traits = UITraitCollection {
+                        $0.userInterfaceStyle = style
+                        $0.displayScale = scale
+                    }
+                    let variant = renderBox(completedColor.resolvedColor(with: traits))
+                        .withRenderingMode(.alwaysOriginal)
+                    asset.register(variant, with: traits)
+                }
+                let initialTraits = UITraitCollection.current.modifyingTraits {
+                    $0.displayScale = scale
+                }
+                return asset.image(with: initialTraits)
+            }
+            return renderBox(.black).withRenderingMode(.alwaysTemplate)
             #elseif canImport(AppKit)
-            guard var img = NSImage(systemSymbolName: symbolName,
-                                    accessibilityDescription: isChecked ? "Checked" : "Unchecked") else { return nil }
-            let symbolConfig = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-            img = img.withSymbolConfiguration(symbolConfig) ?? img
-            img.isTemplate = true
+            let img = NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
+                if isChecked {
+                    let box = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+                    completedColor.setFill()
+                    box.fill()
+
+                    let check = NSBezierPath()
+                    check.move(to: NSPoint(x: side * 0.25, y: side * 0.53))
+                    check.line(to: NSPoint(x: side * 0.43, y: side * 0.72))
+                    check.line(to: NSPoint(x: side * 0.76, y: side * 0.32))
+                    check.lineWidth = max(1.5, (side * 0.135 * 2).rounded() / 2)
+                    check.lineCapStyle = .round
+                    check.lineJoinStyle = .round
+                    NSColor.white.setStroke()
+                    check.stroke()
+                } else {
+                    let strokeWidth = max(1.0, (side / 14.0 * 2).rounded() / 2)
+                    let insetRect = rect.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2)
+                    let radius = max(1.0, cornerRadius - strokeWidth / 2)
+                    let box = NSBezierPath(roundedRect: insetRect, xRadius: radius, yRadius: radius)
+                    box.lineWidth = strokeWidth
+                    NSColor.tertiaryLabelColor.setStroke()
+                    box.stroke()
+                }
+                return true
+            }
+            img.isTemplate = false
+            img.accessibilityDescription = isChecked ? "Checked" : "Unchecked"
             return img
             #endif
         }
+    }
+
+    /// Attachment bounds that preserve the checkbox image's natural size and
+    /// center it on `bodyFont.capHeight`, snapped to half-points (Retina pixels).
+    static func checkboxBounds(for image: PlatformImage, bodyFont: PlatformFont, fallbackSize: CGFloat) -> CGRect {
+        let size = image.size.width > 0 && image.size.height > 0
+            ? image.size
+            : CGSize(width: fallbackSize, height: fallbackSize)
+        let y = (((bodyFont.capHeight - size.height) / 2) * 2).rounded() / 2
+        return CGRect(x: 0, y: y, width: size.width, height: size.height)
     }
 
     /// Paragraph starts at least this far apart split the output into the
@@ -1237,12 +1332,7 @@ nonisolated public final class MarkdownRenderer {
         case .checkbox(let image, _):
             let attachment = NSTextAttachment()
             attachment.image = image
-            attachment.bounds = CGRect(
-                x: 0,
-                y: (bodyFont.capHeight - checkboxImageSize) / 2,
-                width: checkboxImageSize,
-                height: checkboxImageSize
-            )
+            attachment.bounds = Self.checkboxBounds(for: image, bodyFont: bodyFont, fallbackSize: checkboxImageSize)
             // Preserve existing attributes (paragraph style, foreground color, etc.)
             let existingAttrs = string.attributes(at: range.location, effectiveRange: nil)
             let attachmentStr = NSMutableAttributedString(attachment: attachment)
@@ -1251,6 +1341,11 @@ nonisolated public final class MarkdownRenderer {
             }
             attachmentStr.addAttributes(existingAttrs, range: NSRange(location: 0, length: attachmentStr.length))
             attachmentStr.addAttribute(.font, value: bodyFont, range: NSRange(location: 0, length: attachmentStr.length))
+            #if canImport(UIKit)
+            if image.renderingMode == .alwaysTemplate {
+                attachmentStr.addAttribute(.foregroundColor, value: PlatformColor.tertiaryLabel, range: NSRange(location: 0, length: attachmentStr.length))
+            }
+            #endif
             string.replaceCharacters(in: range, with: attachmentStr)
             fixAttributes(in: NSRange(location: range.location, length: attachmentStr.length), of: string)
 

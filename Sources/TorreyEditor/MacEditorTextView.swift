@@ -61,6 +61,7 @@ public class MacEditorTextView: NSTextView {
 
     var onPhotoVerticalMovement: ((Bool, NSRange, Bool) -> Void)?
     var onPhotoCommand: ((String) -> Bool)?
+    var onClampCollapsedCaret: (() -> Void)?
     var photoAtPoint: ((NSPoint) -> NSRange?)?
     var photoContextMenuItem: ((NSPoint) -> NSMenuItem?)?
 
@@ -113,6 +114,11 @@ public class MacEditorTextView: NSTextView {
 
     /// Whether `super.mouseDown(with:)`'s tracking loop (a click, a drag selection) is running.
     private var isTrackingMouse = false
+
+    /// Called with true as a mouse press in this view begins, and with false once it ends.
+    var onMousePressChange: ((Bool) -> Void)?
+    /// Called after this view becomes or resigns first responder.
+    var onFirstResponderChange: (() -> Void)?
 
     /// Whether the pointer is selecting or dragging in the text view (AppKit's
     /// mouse-tracking loop, a checkbox or photo drag), or a mouse button is
@@ -250,7 +256,7 @@ public class MacEditorTextView: NSTextView {
         }
     }
 
-    /// One slot per bar; a view exists once its bar has been near the viewport.
+    /// Slots for bars in the current layout window.
     var blockquoteBarViews: [NSView?] = []
 
     /// Render-mode code blocks that get a floating copy-to-clipboard button.
@@ -264,8 +270,8 @@ public class MacEditorTextView: NSTextView {
         didSet { needsLayout = true }
     }
 
-    /// One slot per block; a button exists once its block has been near the viewport.
-    var codeCopyButtons: [CodeCopyButton?] = []
+    /// Buttons still in the layout window, keyed by document block index.
+    var codeCopyButtons: [Int: CodeCopyButton] = [:]
     var codeCopyTrackingAreas: [NSTrackingArea] = []
 
     /// Display-coordinate Find highlight ranges drawn behind glyphs in `drawBackground(in:)`
@@ -429,11 +435,17 @@ public class MacEditorTextView: NSTextView {
     }
 
     public override func moveLeft(_ sender: Any?) {
-        if onPhotoCommand?("moveLeft:") != true { super.moveLeft(sender) }
+        if onPhotoCommand?("moveLeft:") != true {
+            super.moveLeft(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
     }
 
     public override func moveRight(_ sender: Any?) {
-        if onPhotoCommand?("moveRight:") != true { super.moveRight(sender) }
+        if onPhotoCommand?("moveRight:") != true {
+            super.moveRight(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
     }
 
     public override func moveUp(_ sender: Any?) {
@@ -441,6 +453,7 @@ public class MacEditorTextView: NSTextView {
             let previous = selectedRange()
             super.moveUp(sender)
             onPhotoVerticalMovement?(true, previous, false)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
         }
     }
 
@@ -449,15 +462,22 @@ public class MacEditorTextView: NSTextView {
             let previous = selectedRange()
             super.moveDown(sender)
             onPhotoVerticalMovement?(false, previous, false)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
         }
     }
 
     public override func moveBackward(_ sender: Any?) {
-        if onPhotoCommand?("moveBackward:") != true { super.moveBackward(sender) }
+        if onPhotoCommand?("moveBackward:") != true {
+            super.moveBackward(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
     }
 
     public override func moveForward(_ sender: Any?) {
-        if onPhotoCommand?("moveForward:") != true { super.moveForward(sender) }
+        if onPhotoCommand?("moveForward:") != true {
+            super.moveForward(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
     }
 
     public override func moveLeftAndModifySelection(_ sender: Any?) {
@@ -490,6 +510,52 @@ public class MacEditorTextView: NSTextView {
 
     public override func moveForwardAndModifySelection(_ sender: Any?) {
         if onPhotoCommand?("moveForwardAndModifySelection:") != true { super.moveForwardAndModifySelection(sender) }
+    }
+
+    public override func moveToBeginningOfLine(_ sender: Any?) {
+        super.moveToBeginningOfLine(sender)
+        if selectedRange().length == 0 { onClampCollapsedCaret?() }
+    }
+
+    public override func moveToLeftEndOfLine(_ sender: Any?) {
+        super.moveToLeftEndOfLine(sender)
+        if selectedRange().length == 0 { onClampCollapsedCaret?() }
+    }
+
+    public override func moveToRightEndOfLine(_ sender: Any?) {
+        super.moveToRightEndOfLine(sender)
+        if selectedRange().length == 0 { onClampCollapsedCaret?() }
+    }
+
+    public override func moveToBeginningOfParagraph(_ sender: Any?) {
+        super.moveToBeginningOfParagraph(sender)
+        if selectedRange().length == 0 { onClampCollapsedCaret?() }
+    }
+
+    public override func moveToBeginningOfDocument(_ sender: Any?) {
+        super.moveToBeginningOfDocument(sender)
+        if selectedRange().length == 0 { onClampCollapsedCaret?() }
+    }
+
+    public override func moveWordLeft(_ sender: Any?) {
+        if onPhotoCommand?("moveWordLeft:") != true {
+            super.moveWordLeft(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
+    }
+
+    public override func moveWordRight(_ sender: Any?) {
+        if onPhotoCommand?("moveWordRight:") != true {
+            super.moveWordRight(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
+    }
+
+    public override func moveWordBackward(_ sender: Any?) {
+        if onPhotoCommand?("moveWordBackward:") != true {
+            super.moveWordBackward(sender)
+            if selectedRange().length == 0 { onClampCollapsedCaret?() }
+        }
     }
 
     public override func keyDown(with event: NSEvent) {
@@ -535,6 +601,7 @@ public class MacEditorTextView: NSTextView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        onMousePressChange?(true)
         cancelFrontmatterTransition()
         if showsParagraphHover { needsDisplay = true }
         if photoDragPreview == nil { restorePhotoParagraph() }
@@ -574,16 +641,20 @@ public class MacEditorTextView: NSTextView {
             isTrackingMouse = true
             defer { isTrackingMouse = false }
             super.mouseDown(with: event)
+            // The tracking loop took the mouse-up: `mouseUp(with:)` is not called.
+            onMousePressChange?(false)
             if isEditable, event.clickCount == 1, selectedRange().length == 0,
-               event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
-               !frontmatterTagRanges.isEmpty, let layout = textLayoutManager {
-                let local = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
-                if let offset = FrontmatterTagLayout.insertionOffset(
-                    at: local, proposed: selectedRange().location, tags: frontmatterTagRanges,
-                    in: layout, fontSize: decorationBaseFontSize
-                ), offset != selectedRange().location {
-                    setSelectedRange(NSRange(location: offset, length: 0))
+               event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty {
+                if !frontmatterTagRanges.isEmpty, let layout = textLayoutManager {
+                    let local = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+                    if let offset = FrontmatterTagLayout.insertionOffset(
+                        at: local, proposed: selectedRange().location, tags: frontmatterTagRanges,
+                        in: layout, fontSize: decorationBaseFontSize
+                    ), offset != selectedRange().location {
+                        setSelectedRange(NSRange(location: offset, length: 0))
+                    }
                 }
+                onClampCollapsedCaret?()
             }
             return
         }
@@ -606,9 +677,15 @@ public class MacEditorTextView: NSTextView {
         super.rightMouseDown(with: event)
     }
 
+    public override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { onFirstResponderChange?() }
+        return became
+    }
+
     public override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { cancelCompactPhotoPress(); invalidateEmptyTag() }
+        if resigned { cancelCompactPhotoPress(); invalidateEmptyTag(); onFirstResponderChange?() }
         return resigned
     }
 
@@ -640,6 +717,8 @@ public class MacEditorTextView: NSTextView {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        // The checkbox, photo and one-line photo presses end here, after their handling.
+        defer { onMousePressChange?(false) }
         if compactPress != nil {
             compactPress?.windowPoint = event.locationInWindow
             endCompactPhotoPress()

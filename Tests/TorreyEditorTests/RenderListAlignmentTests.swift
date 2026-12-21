@@ -218,5 +218,155 @@ final class RenderListAlignmentTests: XCTestCase {
             XCTAssertEqual(result.attributedString.length, MarkdownRenderer().render(source).attributedString.length)
         }
     }
+
+    func testBackspaceFromAnyPrefixPositionDedentsToRootThenRemovesListStyling() throws {
+        // Test starting from before the checkbox (lineStart), after the checkbox, and before the text (contentStart).
+        let source = "Intro\n    - [ ] Task\nAfter"
+        for positionKind in 0..<3 {
+            let (controller, window) = editor(source)
+            defer { controller.finishEditingSession(); window.close() }
+            controller.tabWidth = 2
+            let view = controller.listsEditor
+            let text = view.string as NSString
+            let taskLoc = text.range(of: "Task").location
+            let lineStart = text.lineRange(for: NSRange(location: taskLoc, length: 0)).location
+            let attachmentLoc = text.range(of: "\u{FFFC}", range: NSRange(location: lineStart, length: taskLoc - lineStart)).location
+            XCTAssertNotEqual(attachmentLoc, NSNotFound)
+
+            let startCaret: Int
+            switch positionKind {
+            case 0: startCaret = lineStart               // before checkbox
+            case 1: startCaret = attachmentLoc + 1       // after checkbox
+            default: startCaret = taskLoc                // before text
+            }
+            view.setSelectedRange(NSRange(location: startCaret, length: 0))
+
+            // 1st Backspace: dedent 4 -> 2 spaces, caret at content start
+            view.deleteBackward(nil)
+            XCTAssertEqual(controller.text, "Intro\n  - [ ] Task\nAfter", "positionKind \(positionKind)")
+            XCTAssertEqual(view.selectedRange().location, (view.string as NSString).range(of: "Task").location)
+
+            // 2nd Backspace: dedent 2 -> 0 spaces (root level), caret at content start
+            view.deleteBackward(nil)
+            XCTAssertEqual(controller.text, "Intro\n- [ ] Task\nAfter", "positionKind \(positionKind)")
+            XCTAssertEqual(view.selectedRange().location, (view.string as NSString).range(of: "Task").location)
+
+            // 3rd Backspace: at root level, removes `- [ ] ` list styling
+            view.deleteBackward(nil)
+            XCTAssertEqual(controller.text, "Intro\nTask\nAfter", "positionKind \(positionKind)")
+            XCTAssertEqual(view.selectedRange().location, (view.string as NSString).range(of: "Task").location)
+
+            // 4th Backspace: plain text joins with previous line
+            view.deleteBackward(nil)
+            XCTAssertEqual(controller.text, "IntroTask\nAfter", "positionKind \(positionKind)")
+
+            // Undo reverses each step cleanly
+            let undo = try XCTUnwrap(view.undoManager)
+            undo.undo(); XCTAssertEqual(controller.text, "Intro\nTask\nAfter")
+            undo.undo(); XCTAssertEqual(controller.text, "Intro\n- [ ] Task\nAfter")
+            undo.undo(); XCTAssertEqual(controller.text, "Intro\n  - [ ] Task\nAfter")
+            undo.undo(); XCTAssertEqual(controller.text, source)
+        }
+
+        // Also verify checked tasks, bullets, numbered items, tab-indented items, and document-start (offset 0).
+        let singleSteps: [(initial: String, steps: [String])] = [
+            ("  - [x] Done", ["- [x] Done", "Done"]),
+            ("\t- [ ] Tabbed", ["- [ ] Tabbed", "Tabbed"]),
+            ("  - Bullet", ["- Bullet", "Bullet"]),
+            ("  1. First", ["1. First", "First"]),
+            ("  - [ ] ", ["- [ ] ", ""]),
+        ]
+        for (initial, steps) in singleSteps {
+            let (controller, window) = editor(initial)
+            defer { controller.finishEditingSession(); window.close() }
+            controller.tabWidth = 2
+            let view = controller.listsEditor
+            // Start at document offset 0 (before the marker/checkbox).
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            for expected in steps {
+                view.deleteBackward(nil)
+                XCTAssertEqual(controller.text, expected, "initial: \(initial.debugDescription)")
+            }
+        }
+    }
+
+    func testRenderedListPrefixNavigationNeverTrapsCaretBeforeOrAfterMarker() throws {
+        let source = "Intro\n  - [ ] First\n    - [x] Second\n  - Bullet\n  1. Number\nAfter"
+        let (controller, window) = editor(source)
+        defer { controller.finishEditingSession(); window.close() }
+        let view = controller.listsEditor
+        let text = view.string as NSString
+
+        let introEnd = NSMaxRange(text.range(of: "Intro"))
+        let firstLoc = text.range(of: "First").location
+        let secondLoc = text.range(of: "Second").location
+        let bulletLoc = text.range(of: "Bullet").location
+        let numberLoc = text.range(of: "Number").location
+
+        // Right arrow from end of Intro jumps straight to "First" (1 press, skips entire prefix).
+        view.setSelectedRange(NSRange(location: introEnd, length: 0))
+        view.moveRight(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: firstLoc, length: 0))
+
+        // Left arrow from "First" jumps straight back to end of Intro (1 press).
+        view.moveLeft(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: introEnd, length: 0))
+
+        // Line-start (⌘←) from inside "Second" lands at "Second", not before the checkbox.
+        view.setSelectedRange(NSRange(location: secondLoc + 3, length: 0))
+        view.moveToBeginningOfLine(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: secondLoc, length: 0))
+
+        // Word-left (⌥←) from inside "Bullet" lands at "Bullet", then a 2nd press jumps to start of previous word ("Second").
+        view.setSelectedRange(NSRange(location: bulletLoc + 3, length: 0))
+        view.moveWordLeft(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: bulletLoc, length: 0))
+        view.moveWordLeft(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: secondLoc, length: 0))
+
+        // Clicking in the leading indent before the checkbox or in the gap between checkbox and text snaps to content start.
+        let firstRect = try rect("First", in: view)
+        let checkboxLoc = text.range(of: "\u{FFFC}", range: NSRange(location: introEnd + 1, length: firstLoc - introEnd - 1)).location
+        let checkboxRect = try XCTUnwrap(view.boundingRect(for: NSRange(location: checkboxLoc, length: 1)))
+        for clickPoint in [
+            NSPoint(x: max(1, checkboxRect.minX - 6), y: firstRect.midY),            // before checkbox
+            NSPoint(x: (checkboxRect.maxX + firstRect.minX) / 2, y: firstRect.midY) // gap between checkbox and text
+        ] {
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: view.convert(clickPoint, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            let up = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: view.convert(clickPoint, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 0
+            ))
+            NSApp.postEvent(up, atStart: false)
+            view.mouseDown(with: down)
+            XCTAssertEqual(view.selectedRange(), NSRange(location: firstLoc, length: 0), "click at \(clickPoint)")
+        }
+
+        // Right arrow from end of "Bullet" jumps straight to "Number".
+        view.setSelectedRange(NSRange(location: NSMaxRange(text.range(of: "Bullet")), length: 0))
+        view.moveRight(nil)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: numberLoc, length: 0))
+
+        // Range selection across list lines is not clamped.
+        let allRange = NSRange(location: introEnd + 1, length: numberLoc - (introEnd + 1))
+        view.setSelectedRange(allRange)
+        XCTAssertEqual(view.selectedRange(), allRange)
+    }
+
+    func testBackspaceInsideCodeBlockDoesNotTreatCodeAsAList() throws {
+        let source = "```\n  - [ ] code\n```\n"
+        let (controller, window) = editor(source)
+        defer { controller.finishEditingSession(); window.close() }
+        let view = controller.listsEditor
+        let codeLoc = (view.string as NSString).range(of: "code").location
+        view.setSelectedRange(NSRange(location: codeLoc, length: 0))
+        view.deleteBackward(nil)
+        XCTAssertEqual(controller.text, "```\n  - [ ]code\n```\n")
+    }
 }
 #endif

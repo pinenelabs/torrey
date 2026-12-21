@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- Opt into a floating format bar for selected text in the Mac editor with `showsSelectionFormatBar`. It starts off.
+- Keep edits on the intended side of hidden Markdown when deleting across lines, pasting beside a closing code fence or undoing a change in Render.
+- Improve list alignment, indentation and renumbering. Moving rows in Lists preserves separators between rows that stay together.
+- Map native input once for incremental rendering and undo with `NativeTextEdit`. Both existing `IncrementalRender.edit` overloads remain available.
+- Limit decoration work to visible text with `DecorationViewport`. UIKit hosts can also reveal a selection with `TextViewViewport` and reuse `CodeCopyButton` for fenced blocks.
+
 ## 0.1.2
 
 - Allow Mac SwiftUI editors with stable link and image callbacks to update a local range in Render mode when using custom links or compact photos. Opt in with `stableRenderProviders: true`. Existing callers keep the default behavior.

@@ -38,6 +38,180 @@ extension MacEditorViewController: NSTextViewDelegate {
                                                    syntaxHidden: rawEditingBlockRange == nil, startingAt: bodyStart)
     }
 
+    /// Start of the Markdown body in `source` when frontmatter is hidden in Render mode.
+    private func renderBodyStart(in source: String) -> Int {
+        mode == .render && recognizesFrontmatter && frontmatterPresentation != .source
+            ? MarkdownFrontmatter.prefixRange(in: source).map(NSMaxRange) ?? 0 : 0
+    }
+
+    /// Places a collapsed caret at `location` and scrolls it into view.
+    private func selectAndScroll(to location: Int) {
+        let range = NSRange(location: location, length: 0)
+        textView.setSelectedRange(range)
+        textView.scrollRangeToVisible(range)
+    }
+
+    /// Resolves whether the visible line at `renderedLocation` has right-to-left base
+    /// writing direction (honoring an explicit paragraph attribute, else Unicode UAX #9
+    /// first strong directional character).
+    private func isLineRightToLeft(at renderedLocation: Int, in visible: NSString) -> Bool {
+        guard visible.length > 0 else { return false }
+        let clamped = min(max(0, renderedLocation), visible.length)
+        var lineStart = 0, contentsEnd = 0
+        visible.getLineStart(&lineStart, end: nil, contentsEnd: &contentsEnd,
+                             for: NSRange(location: clamped, length: 0))
+        if lineStart < visible.length,
+           let style = textView.textStorage?.attribute(.paragraphStyle, at: lineStart, effectiveRange: nil) as? NSParagraphStyle {
+            if style.baseWritingDirection == .rightToLeft { return true }
+            if style.baseWritingDirection == .leftToRight { return false }
+        }
+        guard contentsEnd > lineStart else { return false }
+        let line = visible.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        for scalar in line.unicodeScalars {
+            let v = scalar.value
+            // Strong RTL (Hebrew, Arabic, Syriac, Thaana, NKo, RTL marks, supplementary RTL blocks)
+            if (0x0590...0x05FF).contains(v)
+                || (0x0600...0x06FF).contains(v)
+                || (0x0700...0x08FF).contains(v)
+                || (0xFB1D...0xFDFF).contains(v)
+                || (0xFE70...0xFEFF).contains(v)
+                || (0x10800...0x10FFF).contains(v)
+                || (0x1E800...0x1EFFF).contains(v)
+                || v == 0x200F || v == 0x202B || v == 0x202E || v == 0x2067 {
+                return true
+            }
+            // Explicit LTR marks or alphabetic/ideographic strong LTR characters
+            if v == 0x200E || v == 0x202A || v == 0x202D || v == 0x2066
+                || scalar.properties.isAlphabetic || scalar.properties.isIdeographic {
+                return false
+            }
+        }
+        return false
+    }
+
+    /// CommonMark 4.1 thematic break (`---`, `***`, `___` with 0–3 leading spaces and
+    /// optional internal spaces/tabs).
+    private static func isThematicBreakLine(_ line: String) -> Bool {
+        var leadingSpaces = 0
+        var idx = line.startIndex
+        while idx < line.endIndex, line[idx] == " " {
+            leadingSpaces += 1
+            idx = line.index(after: idx)
+        }
+        guard leadingSpaces <= 3, idx < line.endIndex else { return false }
+        let marker = line[idx]
+        guard marker == "-" || marker == "*" || marker == "_" else { return false }
+        var count = 0
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch == marker { count += 1 }
+            else if ch != " " && ch != "\t" { return false }
+            idx = line.index(after: idx)
+        }
+        return count >= 3
+    }
+
+    /// True if `text` contains a pipe character not escaped by an odd number of backslashes.
+    private static func containsUnescapedPipe(_ text: String) -> Bool {
+        var backslashes = 0
+        for ch in text {
+            if ch == "\\" {
+                backslashes += 1
+            } else if ch == "|", backslashes.isMultiple(of: 2) {
+                return true
+            } else {
+                backslashes = 0
+            }
+        }
+        return false
+    }
+
+    /// Computes a source edit that inserts typed/composed text or Return on its own line
+    /// above or below a rendered horizontal rule, keeping the rule intact.
+    private static func horizontalRuleInsertionChange(
+        beforeRule: Bool,
+        ruleLine: NSRange,
+        replacement: String,
+        in nsSource: NSString
+    ) -> (range: NSRange, replacement: String, cursor: Int) {
+        if beforeRule {
+            let text = replacement == "\n" ? "\n" : replacement + "\n"
+            let cursor = ruleLine.location + (replacement == "\n" ? 0 : replacement.utf16.count)
+            return (NSRange(location: ruleLine.location, length: 0), text, cursor)
+        }
+        let ruleEndsWithBreak = NSMaxRange(ruleLine) > ruleLine.location
+            && [10, 13].contains(nsSource.character(at: NSMaxRange(ruleLine) - 1))
+        let insertAt = NSMaxRange(ruleLine)
+        let range = NSRange(location: insertAt, length: 0)
+        if replacement == "\n" {
+            return (range, "\n", insertAt + (ruleEndsWithBreak ? 0 : 1))
+        }
+        if ruleEndsWithBreak {
+            return (range, replacement + "\n", insertAt + replacement.utf16.count)
+        }
+        return (range, "\n" + replacement, insertAt + 1 + replacement.utf16.count)
+    }
+
+    /// True when the Markdown block prefix `sourceLineStart ..< sourceLineStart + prefixLength`
+    /// is actually hidden/transformed in the current rendered text (not inside a raw block,
+    /// HTML comment, visible frontmatter, or literal code).
+    private func isSourcePrefixHiddenInRender(at sourceLineStart: Int, prefixLength: Int, in source: String) -> Bool {
+        guard mode == .render, prefixLength > 0, let textView, let storage = textView.textStorage else { return false }
+        if let raw = rawEditingBlockRange, NSLocationInRange(sourceLineStart, raw) { return false }
+        let nsSource = source as NSString
+        guard sourceLineStart >= 0, sourceLineStart + prefixLength <= nsSource.length else { return false }
+
+        let renderedStart = renderedPosition(fromSource: sourceLineStart)
+        let renderedEnd = renderedPosition(fromSource: sourceLineStart + prefixLength)
+        let visible = textView.string as NSString
+        guard renderedStart >= 0, renderedEnd >= renderedStart, renderedEnd <= visible.length else { return false }
+
+        let sourcePrefix = nsSource.substring(with: NSRange(location: sourceLineStart, length: prefixLength))
+        let renderedPrefix = visible.substring(with: NSRange(location: renderedStart, length: renderedEnd - renderedStart))
+        if renderedPrefix != sourcePrefix { return true }
+
+        // List continuations and tab-delimited ordered markers (`1.\tItem`) keep identical
+        // UTF-16 characters in rendered text, but carry `headIndent > 0` from `RenderedListLayout`.
+        if (sourcePrefix.allSatisfy({ $0 == " " }) || InputRules.fullListPrefixLength(sourcePrefix) > 0),
+           renderedStart < storage.length,
+           let style = storage.attribute(.paragraphStyle, at: renderedStart, effectiveRange: nil) as? NSParagraphStyle,
+           style.headIndent > 0 {
+            return true
+        }
+        return false
+    }
+
+    /// Expands a collapsed break deletion across the next line's hidden block prefix only
+    /// when that prefix is actually hidden in the current Render presentation.
+    private func expandingHiddenBreakDeletion(
+        _ range: NSRange,
+        in source: String,
+        bodyStart: Int
+    ) -> NSRange? {
+        guard let expanded = MarkdownEditing.expandingDeletedBreakBeforeHiddenPrefix(
+            deleting: range, in: source, startingAt: bodyStart
+        ) else { return nil }
+        let nsSource = source as NSString
+        var nextLineStart = 0
+        nsSource.getLineStart(nil, end: &nextLineStart, contentsEnd: nil,
+                              for: NSRange(location: range.location, length: 0))
+        let prefixLength = NSMaxRange(expanded) - nextLineStart
+        guard prefixLength > 0,
+              isSourcePrefixHiddenInRender(at: nextLineStart, prefixLength: prefixLength, in: source) else {
+            return nil
+        }
+        return expanded
+    }
+
+    /// End of the line immediately before `lineStart` (stepping over `\n`, `\r`, or `\r\n`).
+    private static func previousLineEnd(before lineStart: Int, in visible: NSString) -> Int {
+        var prevEnd = lineStart - 1
+        if prevEnd > 0, visible.character(at: prevEnd) == 10, visible.character(at: prevEnd - 1) == 13 {
+            prevEnd -= 1
+        }
+        return prevEnd
+    }
+
     /// Backspace or forward Delete at a collapsed caret on a code line of an
     /// empty fenced block removes the whole block in Render mode. Handled as
     /// the command, since AppKit asks no edit at either end of the text.
@@ -46,8 +220,7 @@ extension MacEditorViewController: NSTextViewDelegate {
               let textView, !textView.hasMarkedText(), textView.selectedRanges.count == 1,
               textView.selectedRange().length == 0 else { return false }
         let source = text
-        let bodyStart = recognizesFrontmatter && frontmatterPresentation != .source
-            ? MarkdownFrontmatter.prefixRange(in: source).map(NSMaxRange) ?? 0 : 0
+        let bodyStart = renderBodyStart(in: source)
         guard let removal = MarkdownEditing.deletingEmptyCodeBlock(
                 in: source, caret: sourcePosition(fromRendered: textView.selectedRange().location),
                 fencesShown: rawEditingBlockRange != nil, startingAt: bodyStart),
@@ -82,6 +255,412 @@ extension MacEditorViewController: NSTextViewDelegate {
         placeRenderCaret(at: caret)
         textView.scrollRangeToVisible(textView.selectedRange())
         refreshFindHighlightsAfterRawBlockChange()
+        return true
+    }
+
+    /// Rendered prefix geometry for a syntax-hidden list item, task item, or list
+    /// continuation line.
+    struct RenderedListPrefix {
+        let lineStart: Int
+        let contentStart: Int
+        let isContinuation: Bool
+        let leadingSpaces: Int
+    }
+
+    /// If `renderedLocation` sits on a rendered (syntax-hidden) list, task, or
+    /// list continuation line, returns the rendered line start and the rendered
+    /// start of its editable text.
+    func renderedListPrefixRange(at renderedLocation: Int) -> RenderedListPrefix? {
+        guard mode == .render, !showSyntaxForActiveBlock, let textView, !textView.hasMarkedText(),
+              currentPositionMap != nil else { return nil }
+        let visible = textView.string as NSString
+        guard visible.length > 0, renderedLocation >= 0, renderedLocation <= visible.length else { return nil }
+        var lineStart = 0, lineEnd = 0, contentsEnd = 0
+        visible.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
+                             for: NSRange(location: renderedLocation, length: 0))
+
+        let source = text
+        let nsSource = source as NSString
+        let sourceLineStart = min(sourcePosition(fromRendered: lineStart), nsSource.length)
+        if let raw = rawEditingBlockRange, NSLocationInRange(sourceLineStart, raw) { return nil }
+        let bodyStart = renderBodyStart(in: source)
+        guard sourceLineStart >= bodyStart,
+              !MarkdownEditing.isInsideFence(source, at: sourceLineStart, startingAt: bodyStart) else { return nil }
+
+        var srcStart = 0, srcEnd = 0, srcContentsEnd = 0
+        nsSource.getLineStart(&srcStart, end: &srcEnd, contentsEnd: &srcContentsEnd,
+                              for: NSRange(location: sourceLineStart, length: 0))
+        guard srcStart == sourceLineStart else { return nil }
+        let sourceLine = nsSource.substring(with: NSRange(location: srcStart, length: srcContentsEnd - srcStart))
+        let prefixLength = InputRules.fullListPrefixLength(sourceLine)
+        if prefixLength > 0,
+           isSourcePrefixHiddenInRender(at: srcStart, prefixLength: prefixLength, in: source) {
+            let contentStart = min(renderedPosition(fromSource: srcStart + prefixLength), contentsEnd)
+            guard contentStart > lineStart else { return nil }
+            return RenderedListPrefix(lineStart: lineStart, contentStart: contentStart,
+                                      isContinuation: false, leadingSpaces: 0)
+        }
+
+        // Indented continuation line directly under a rendered list item (leading spaces kerned to textIndent).
+        let leadingSpaces = sourceLine.prefix(while: { $0 == " " }).count
+        if leadingSpaces > 0, leadingSpaces < sourceLine.utf16.count,
+           !sourceLine.dropFirst(leadingSpaces).hasPrefix(">"),
+           lineStart < visible.length,
+           let style = textView.textStorage?.attribute(.paragraphStyle, at: lineStart, effectiveRange: nil) as? NSParagraphStyle,
+           style.headIndent > 0 {
+            let contentStart = min(lineStart + leadingSpaces, contentsEnd)
+            if contentStart > lineStart {
+                return RenderedListPrefix(lineStart: lineStart, contentStart: contentStart,
+                                          isContinuation: true, leadingSpaces: leadingSpaces)
+            }
+        }
+        return nil
+    }
+
+    /// If `renderedLocation` sits on a rendered (syntax-hidden) horizontal rule
+    /// line (`─` with `.renderedHorizontalRule`), returns its rendered line start
+    /// and its single caret stop (`lineStart + 1`).
+    func renderedHorizontalRuleLine(at renderedLocation: Int) -> (lineStart: Int, caretStop: Int, sourceLineRange: NSRange)? {
+        guard mode == .render, !showSyntaxForActiveBlock, let textView, !textView.hasMarkedText(),
+              currentPositionMap != nil, let storage = textView.textStorage else { return nil }
+        let visible = textView.string as NSString
+        guard visible.length > 0, renderedLocation >= 0, renderedLocation <= visible.length else { return nil }
+        var lineStart = 0, lineEnd = 0, contentsEnd = 0
+        visible.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
+                             for: NSRange(location: renderedLocation, length: 0))
+        guard contentsEnd == lineStart + 1, lineStart < storage.length,
+              !storage.renderedHorizontalRules(in: NSRange(location: lineStart, length: 1)).isEmpty else {
+            return nil
+        }
+        let source = text
+        let nsSource = source as NSString
+        let sourceStart = min(sourcePosition(fromRendered: lineStart), nsSource.length)
+        if let raw = rawEditingBlockRange, NSLocationInRange(sourceStart, raw) { return nil }
+        let sourceLineRange = nsSource.lineRange(for: NSRange(location: sourceStart, length: 0))
+        return (lineStart, lineStart + 1, sourceLineRange)
+    }
+
+    /// Snaps a collapsed caret out of a rendered list/continuation prefix onto the
+    /// start of editable text, or onto the single stop of a rendered horizontal rule.
+    func clampCollapsedCaretOutOfRenderedListPrefix() {
+        guard mode == .render, !showSyntaxForActiveBlock, let textView, !textView.hasMarkedText(),
+              textView.selectedRanges.count == 1 else { return }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { return }
+        if let prefix = renderedListPrefixRange(at: selection.location),
+           selection.location >= prefix.lineStart,
+           selection.location < prefix.contentStart {
+            selectAndScroll(to: prefix.contentStart)
+            return
+        }
+        if let hr = renderedHorizontalRuleLine(at: selection.location),
+           selection.location == hr.lineStart {
+            selectAndScroll(to: hr.caretStop)
+        }
+    }
+
+    /// Removes a rendered horizontal rule line cleanly (including its trailing line
+    /// break, or preceding line break at EOF).
+    private func deleteHorizontalRuleLine(_ hr: (lineStart: Int, caretStop: Int, sourceLineRange: NSRange)) -> Bool {
+        let source = text
+        let nsSource = source as NSString
+        var deleteRange = hr.sourceLineRange
+        guard deleteRange.location >= hiddenFrontmatterLength else { return false }
+        // At EOF with no trailing newline, remove the preceding newline if any.
+        if NSMaxRange(deleteRange) == nsSource.length, deleteRange.location > hiddenFrontmatterLength {
+            var prev = deleteRange.location - 1
+            if prev > hiddenFrontmatterLength, nsSource.character(at: prev) == 10, nsSource.character(at: prev - 1) == 13 {
+                prev -= 1
+            }
+            if [10, 13].contains(nsSource.character(at: deleteRange.location - 1)) {
+                deleteRange = NSRange(location: prev, length: NSMaxRange(deleteRange) - prev)
+            }
+        }
+        let change = MarkdownEditing.Change(range: deleteRange, replacement: "")
+        let nextSel = NSRange(location: deleteRange.location, length: 0)
+        guard applyFormattingChange(change, selection: nextSel, name: "Delete Rule") else { return false }
+        scrollCaretIntoViewAfterEdit()
+        return true
+    }
+
+    /// Handles Backspace, Forward Delete, and horizontal caret navigation across
+    /// rendered (syntax-hidden) list, continuation, blockquote, and horizontal rule lines.
+    func handleRenderedListCommand(_ command: String) -> Bool {
+        guard mode == .render, !showSyntaxForActiveBlock, let textView, !textView.hasMarkedText(),
+              textView.selectedRanges.count == 1 else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { return false }
+        let visible = textView.string as NSString
+
+        switch command {
+        case "deleteBackward:":
+            return handleRenderedDeleteBackward(at: selection, visible: visible)
+        case "deleteForward:":
+            return handleRenderedDeleteForward(at: selection, visible: visible)
+        case "moveBackward:":
+            return handleRenderedMoveBackward(at: selection, visible: visible)
+        case "moveForward:":
+            return handleRenderedMoveForward(at: selection, visible: visible)
+        case "moveWordBackward:":
+            return handleRenderedMoveWordBackward(at: selection, visible: visible)
+        case "moveLeft:":
+            return isLineRightToLeft(at: selection.location, in: visible)
+                ? handleRenderedMoveForward(at: selection, visible: visible)
+                : handleRenderedMoveBackward(at: selection, visible: visible)
+        case "moveRight:":
+            return isLineRightToLeft(at: selection.location, in: visible)
+                ? handleRenderedMoveBackward(at: selection, visible: visible)
+                : handleRenderedMoveForward(at: selection, visible: visible)
+        case "moveWordLeft:":
+            return isLineRightToLeft(at: selection.location, in: visible)
+                ? false
+                : handleRenderedMoveWordBackward(at: selection, visible: visible)
+        case "moveWordRight:":
+            return isLineRightToLeft(at: selection.location, in: visible)
+                ? handleRenderedMoveWordBackward(at: selection, visible: visible)
+                : false
+        default:
+            return false
+        }
+    }
+
+    private func handleRenderedDeleteBackward(at selection: NSRange, visible: NSString) -> Bool {
+        guard isEditable else { return false }
+        let source = text
+        let bodyStart = renderBodyStart(in: source)
+
+        // Horizontal rule: delete the entire divider from either stop.
+        if let hr = renderedHorizontalRuleLine(at: selection.location) {
+            return deleteHorizontalRuleLine(hr)
+        }
+
+        // List, task, or continuation line prefix: dedent until root, then strip marker.
+        if let prefix = renderedListPrefixRange(at: selection.location),
+           selection.location <= prefix.contentStart {
+            let sourceLineStart = sourcePosition(fromRendered: prefix.lineStart)
+            guard sourceLineStart >= hiddenFrontmatterLength else { return false }
+            if prefix.isContinuation {
+                let change = MarkdownEditing.Change(
+                    range: NSRange(location: sourceLineStart, length: prefix.leadingSpaces),
+                    replacement: ""
+                )
+                guard applyFormattingChange(change, selection: NSRange(location: sourceLineStart, length: 0),
+                                            name: "Outdent") else { return false }
+                scrollCaretIntoViewAfterEdit()
+                return true
+            }
+            guard let result = InputRules.handleListPrefixBackspace(in: source, lineStart: sourceLineStart, tabWidth: tabWidth)
+            else { return false }
+            let caretAfter = result.action.replaceRange.location + result.action.cursorOffset
+            let change: MarkdownEditing.Change
+            if result.removedOrderedMarker {
+                change = InputRules.applyingListMarkerRemovalWithRenumbering(
+                    in: source, range: result.action.replaceRange, caret: caretAfter
+                )
+            } else if result.removedMarker {
+                change = MarkdownEditing.Change(
+                    range: result.action.replaceRange, replacement: result.action.replacement,
+                    selectionAfter: NSRange(location: caretAfter, length: 0)
+                )
+            } else {
+                change = InputRules.applyingListEditWithRenumbering(
+                    in: source, range: result.action.replaceRange,
+                    replacement: result.action.replacement, caret: caretAfter
+                )
+            }
+            let nextSel = change.selectionAfter ?? NSRange(location: caretAfter, length: 0)
+            guard applyFormattingChange(change, selection: nextSel,
+                                        name: result.removedMarker ? "Remove List" : "Outdent") else { return false }
+            scrollCaretIntoViewAfterEdit()
+            return true
+        }
+
+        // Line-start Backspace: blockquote un-nesting or horizontal rule directly above.
+        var renderedLineStart = 0, renderedContentsEnd = 0
+        visible.getLineStart(&renderedLineStart, end: nil, contentsEnd: &renderedContentsEnd,
+                             for: NSRange(location: selection.location, length: 0))
+        if selection.location == renderedLineStart {
+            let nsSource = source as NSString
+            let mapped = min(sourcePosition(fromRendered: renderedLineStart), nsSource.length)
+            let sourceLineStart = nsSource.lineRange(for: NSRange(location: mapped, length: 0)).location
+            let sourceLineEnd = nsSource.lineRange(for: NSRange(location: sourceLineStart, length: 0))
+            let sourceLine = nsSource.substring(with: sourceLineEnd)
+            let quotePrefixLen = sourceLine.prefix(while: { $0 == ">" || $0 == " " || $0 == "\t" }).utf16.count
+            if mapped <= sourceLineStart + quotePrefixLen,
+               sourceLineStart >= hiddenFrontmatterLength,
+               rawEditingBlockRange.map({ !NSLocationInRange(sourceLineStart, $0) }) ?? true,
+               let quoteAction = InputRules.handleBlockquoteBackspace(in: source, lineStart: sourceLineStart, startingAt: bodyStart),
+               isSourcePrefixHiddenInRender(at: sourceLineStart, prefixLength: quoteAction.replaceRange.length, in: source) {
+                let change = MarkdownEditing.Change(range: quoteAction.replaceRange, replacement: quoteAction.replacement)
+                let nextSel = NSRange(location: quoteAction.replaceRange.location + quoteAction.cursorOffset, length: 0)
+                guard applyFormattingChange(change, selection: nextSel, name: "Remove Blockquote") else { return false }
+                scrollCaretIntoViewAfterEdit()
+                return true
+            }
+            // Non-empty line directly below a horizontal rule: remove the rule cleanly instead of fusing `---Below`.
+            if renderedLineStart > 0, renderedContentsEnd > renderedLineStart {
+                let prevEnd = Self.previousLineEnd(before: renderedLineStart, in: visible)
+                if let prevHR = renderedHorizontalRuleLine(at: prevEnd) {
+                    return deleteHorizontalRuleLine(prevHR)
+                }
+            }
+        }
+        return false
+    }
+
+    private func handleRenderedDeleteForward(at selection: NSRange, visible: NSString) -> Bool {
+        guard isEditable else { return false }
+        let source = text
+        let bodyStart = renderBodyStart(in: source)
+
+        // Forward Delete on a horizontal rule (at either stop) deletes the rule cleanly.
+        if let hr = renderedHorizontalRuleLine(at: selection.location),
+           selection.location == hr.lineStart || selection.location == hr.caretStop {
+            return deleteHorizontalRuleLine(hr)
+        }
+
+        // Forward Delete at the end of a line before a hidden block marker, rule, or code fence.
+        guard selection.location < visible.length else { return false }
+        let ch = visible.character(at: selection.location)
+        guard ch == 10 || ch == 13 else { return false }
+        var nextLineStart = selection.location + 1
+        if ch == 13, nextLineStart < visible.length, visible.character(at: nextLineStart) == 10 {
+            nextLineStart += 1
+        }
+
+        // Guard hidden code fence boundaries.
+        let sourceLineBreak = sourceRange(fromRendered: NSRange(location: selection.location, length: nextLineStart - selection.location))
+        if MarkdownEditing.wouldBreakHiddenCodeFence(deleting: sourceLineBreak, in: source,
+                                                     rawBlock: rawEditingBlockRange, startingAt: bodyStart) {
+            return true
+        }
+
+        // Non-empty line before a horizontal rule: delete the rule cleanly instead of fusing `Intro---`.
+        let renderedLineStart = visible.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        if selection.location > renderedLineStart,
+           let nextHR = renderedHorizontalRuleLine(at: nextLineStart) {
+            return deleteHorizontalRuleLine(nextHR)
+        }
+
+        // Non-empty line before a list, task, heading, blockquote, or list continuation: strip incoming hidden prefix on merge.
+        let sourceCaret = sourcePosition(fromRendered: selection.location)
+        if rawEditingBlockRange.map({ !NSLocationInRange(sourceCaret, $0) }) ?? true,
+           let merge = MarkdownEditing.forwardDeleteAcrossHiddenBlockPrefix(at: sourceCaret, in: source, startingAt: bodyStart),
+           merge.range.location >= hiddenFrontmatterLength {
+            let nsSource = source as NSString
+            var nextSourceLineStart = 0
+            nsSource.getLineStart(nil, end: &nextSourceLineStart, contentsEnd: nil,
+                                  for: NSRange(location: sourceCaret, length: 0))
+            let prefixLength = NSMaxRange(merge.range) - nextSourceLineStart
+            guard isSourcePrefixHiddenInRender(at: nextSourceLineStart, prefixLength: prefixLength, in: source) else {
+                return false
+            }
+            let nextSel = merge.selectionAfter ?? NSRange(location: merge.range.location, length: 0)
+            guard applyFormattingChange(merge, selection: nextSel, name: "Delete") else { return false }
+            scrollCaretIntoViewAfterEdit()
+            return true
+        }
+        return false
+    }
+
+    private func handleRenderedMoveBackward(at selection: NSRange, visible: NSString) -> Bool {
+        if let hr = renderedHorizontalRuleLine(at: selection.location),
+           selection.location <= hr.caretStop {
+            let target = hr.lineStart > 0 ? Self.previousLineEnd(before: hr.lineStart, in: visible) : hr.caretStop
+            selectAndScroll(to: target)
+            return true
+        }
+        guard let prefix = renderedListPrefixRange(at: selection.location),
+              selection.location <= prefix.contentStart else { return false }
+        let target = prefix.lineStart > 0 ? Self.previousLineEnd(before: prefix.lineStart, in: visible) : prefix.contentStart
+        selectAndScroll(to: target)
+        return true
+    }
+
+    /// For Option-Left / moveWordBackward at a hidden list prefix or horizontal rule:
+    /// positions the caret at the end of the previous line and returns `false` so AppKit's
+    /// native word navigation steps to the start of the previous word.
+    private func handleRenderedMoveWordBackward(at selection: NSRange, visible: NSString) -> Bool {
+        if let hr = renderedHorizontalRuleLine(at: selection.location),
+           selection.location <= hr.caretStop {
+            guard hr.lineStart > 0 else {
+                selectAndScroll(to: hr.caretStop)
+                return true
+            }
+            textView.setSelectedRange(NSRange(location: Self.previousLineEnd(before: hr.lineStart, in: visible), length: 0))
+            return false
+        }
+        guard let prefix = renderedListPrefixRange(at: selection.location),
+              selection.location <= prefix.contentStart else { return false }
+        guard prefix.lineStart > 0 else {
+            selectAndScroll(to: prefix.contentStart)
+            return true
+        }
+        textView.setSelectedRange(NSRange(location: Self.previousLineEnd(before: prefix.lineStart, in: visible), length: 0))
+        return false
+    }
+
+    private func handleRenderedMoveForward(at selection: NSRange, visible: NSString) -> Bool {
+        if let prefix = renderedListPrefixRange(at: selection.location),
+           selection.location < prefix.contentStart {
+            selectAndScroll(to: prefix.contentStart)
+            return true
+        }
+        if let hr = renderedHorizontalRuleLine(at: selection.location),
+           selection.location == hr.lineStart {
+            selectAndScroll(to: hr.caretStop)
+            return true
+        }
+        guard selection.location < visible.length else { return false }
+        let ch = visible.character(at: selection.location)
+        guard ch == 10 || ch == 13 else { return false }
+        var nextLineStart = selection.location + 1
+        if ch == 13, nextLineStart < visible.length, visible.character(at: nextLineStart) == 10 {
+            nextLineStart += 1
+        }
+        if let nextPrefix = renderedListPrefixRange(at: nextLineStart) {
+            selectAndScroll(to: nextPrefix.contentStart)
+            return true
+        }
+        if let nextHR = renderedHorizontalRuleLine(at: nextLineStart) {
+            selectAndScroll(to: nextHR.caretStop)
+            return true
+        }
+        return false
+    }
+
+    /// Outdents the current list/task item on Shift-Tab (`insertBacktab:`).
+    private func outdentListWithShiftTab() -> Bool {
+        guard isEditable, mode != .lists, let textView, !textView.hasMarkedText(),
+              textView.selectedRanges.count == 1, textView.selectedRange().length == 0 else { return false }
+        let source = text
+        let bodyStart = renderBodyStart(in: source)
+        let sourceCaret = mode.usesRenderedText
+            ? sourceRange(fromRendered: textView.selectedRange()).location
+            : textView.selectedRange().location
+
+        let ns = source as NSString
+        guard sourceCaret >= 0, sourceCaret <= ns.length else { return false }
+        var lineStart = 0, contentsEnd = 0
+        ns.getLineStart(&lineStart, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: sourceCaret, length: 0))
+        let lineContent = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+        guard lineStart >= bodyStart,
+              !MarkdownEditing.isInsideFence(source, at: lineStart, startingAt: bodyStart),
+              InputRules.fullListPrefixLength(lineContent) > 0 else { return false }
+
+        guard let action = InputRules.handleShiftTab(in: source, range: NSRange(location: sourceCaret, length: 0),
+                                                     tabWidth: tabWidth, startingAt: bodyStart) else {
+            // Already at root level on a list item: consume Shift-Tab so focus stays in the editor.
+            return true
+        }
+        let nextCaret = max(lineStart, sourceCaret - action.deleteRange.length)
+        let change = InputRules.applyingListEditWithRenumbering(
+            in: source, range: action.deleteRange, replacement: action.replacement, caret: nextCaret
+        )
+        let selectionAfter = change.selectionAfter ?? NSRange(location: nextCaret, length: 0)
+        if applyFormattingChange(change, selection: selectionAfter, name: "Outdent") {
+            scrollCaretIntoViewAfterEdit()
+        }
         return true
     }
 
@@ -123,8 +702,7 @@ extension MacEditorViewController: NSTextViewDelegate {
             var clampedRange = NSRange(location: clampedLocation, length: clampedLength)
             // Fence completion and Return share the same Markdown boundary as rendering.
             // Ordinary keystrokes never need to look up the end of the header here.
-            lazy var bodyStart = mode == .render && recognizesFrontmatter && frontmatterPresentation != .source
-                ? MarkdownFrontmatter.prefixRange(in: source).map(NSMaxRange) ?? 0 : 0
+            lazy var bodyStart = renderBodyStart(in: source)
 
             // A grid table keeps its structure (see `GridTableEditPolicy`).
             var gridEdit: MarkdownEditing.Change?
@@ -157,17 +735,51 @@ extension MacEditorViewController: NSTextViewDelegate {
                 }
             }
 
+            if mode == .render, replacementString.isEmpty,
+               textView.selectedRange().length == 0,
+               MarkdownEditing.wouldBreakHiddenCodeFence(deleting: clampedRange, in: source,
+                                                         rawBlock: rawEditingBlockRange, startingAt: bodyStart) {
+                return false
+            }
+
             // Apply InputRules against source for list/blockquote continuation, indent, outdent
             var editRange = clampedRange
             var editReplacement = replacementString
             var cursorOverride: Int?  // When set, overrides the default cursor calculation
             var editName = "Edit Text"
+            let extraLinkRanges = mode == .render ? renderedLinks.map(\.sourceRange) : []
+            let syntaxHiddenAtEdit = mode == .render
+                && (rawEditingBlockRange.map { !NSLocationInRange(editRange.location, $0) } ?? true)
 
             if let gridEdit {
                 editRange = gridEdit.range
                 editReplacement = gridEdit.replacement
                 cursorOverride = gridEdit.selectionAfter?.location
+                if replacementString.isEmpty, editRange.length > 0, editReplacement.isEmpty,
+                   syntaxHiddenAtEdit,
+                   let expanded = MarkdownEditing.expandingEmptyInlineWrapperDeletion(
+                       deleting: editRange, in: source,
+                       recognizesWikiLinks: recognizesWikiLinks,
+                       extraLinkRanges: extraLinkRanges,
+                       startingAt: bodyStart),
+                   !Self.containsUnescapedPipe(nsSource.substring(with: expanded)) {
+                    editRange = expanded
+                    cursorOverride = expanded.location
+                }
                 if replacementString == "\n" { editName = "Edit Table" }
+            } else if mode == .render, !showSyntaxForActiveBlock, affectedCharRange.length == 0,
+                      !replacementString.isEmpty,
+                      let hr = renderedHorizontalRuleLine(at: affectedCharRange.location) {
+                // Keep a rendered horizontal rule intact: insert typed text or Return on its own line above or below.
+                let inserted = Self.horizontalRuleInsertionChange(
+                    beforeRule: affectedCharRange.location == hr.lineStart,
+                    ruleLine: hr.sourceLineRange,
+                    replacement: replacementString,
+                    in: nsSource
+                )
+                editRange = inserted.range
+                editReplacement = inserted.replacement
+                cursorOverride = inserted.cursor
             } else if replacementString.isEmpty, let deletion = photoDeletionRange(affectedCharRange, source: source) {
                 editRange = deletion
             } else if let photoEdit = photoBoundaryEdit(range: affectedCharRange, replacement: replacementString, source: source) {
@@ -204,11 +816,17 @@ extension MacEditorViewController: NSTextViewDelegate {
                 cursorOverride = wrap.selectionAfter?.location
                 editName = "Insert Code Block"
             } else if replacementString == "\t" {
-                // Tab key → indent list item in source
-                if let action = InputRules.handleTab(in: source, range: NSRange(location: clampedRange.location, length: 0), tabWidth: tabWidth) {
-                    editRange = action.replaceRange
-                    editReplacement = action.replacement
-                    cursorOverride = action.replaceRange.location + action.cursorOffset
+                // Tab key → indent list item in source (and renumber ordered lists)
+                if let action = InputRules.handleTab(in: source, range: NSRange(location: clampedRange.location, length: 0),
+                                                     tabWidth: tabWidth, startingAt: bodyStart) {
+                    let caretAfter = action.replaceRange.location + action.cursorOffset
+                    let change = InputRules.applyingListEditWithRenumbering(
+                        in: source, range: action.replaceRange, replacement: action.replacement, caret: caretAfter
+                    )
+                    editRange = change.range
+                    editReplacement = change.replacement
+                    cursorOverride = change.selectionAfter?.location ?? caretAfter
+                    editName = "Indent"
                 }
             } else if replacementString.isEmpty, clampedRange.length >= 1,
                       textView.selectedRange().length == 0,
@@ -218,11 +836,35 @@ extension MacEditorViewController: NSTextViewDelegate {
                 // while leaving ordinary content deletion at its original range.
                 let caret = self.sourceRange(fromRendered: textView.selectedRange()).location
                 let backspace = NSRange(location: max(0, caret - 1), length: caret > 0 ? 1 : 0)
-                if let action = InputRules.handleBackspace(in: source, range: backspace, tabWidth: tabWidth) {
-                    editRange = action.replaceRange
-                    editReplacement = action.replacement
-                    cursorOverride = action.replaceRange.location + action.cursorOffset
+                if let action = InputRules.handleBackspace(in: source, range: backspace, tabWidth: tabWidth, startingAt: bodyStart) {
+                    let caretAfter = action.replaceRange.location + action.cursorOffset
+                    let change = InputRules.applyingListEditWithRenumbering(
+                        in: source, range: action.replaceRange, replacement: action.replacement, caret: caretAfter
+                    )
+                    editRange = change.range
+                    editReplacement = change.replacement
+                    cursorOverride = change.selectionAfter?.location ?? caretAfter
+                    editName = "Outdent"
+                } else if syntaxHiddenAtEdit,
+                          let expanded = expandingHiddenBreakDeletion(editRange, in: source, bodyStart: bodyStart)
+                              ?? MarkdownEditing.expandingEmptyInlineWrapperDeletion(
+                                  deleting: editRange, in: source,
+                                  recognizesWikiLinks: recognizesWikiLinks,
+                                  extraLinkRanges: extraLinkRanges,
+                                  startingAt: bodyStart) {
+                    editRange = expanded
                 }
+            } else if replacementString.isEmpty, syntaxHiddenAtEdit,
+                      editRange.length > 0,
+                      let expanded = (textView.selectedRange().length == 0
+                          ? expandingHiddenBreakDeletion(editRange, in: source, bodyStart: bodyStart)
+                          : nil)
+                          ?? MarkdownEditing.expandingEmptyInlineWrapperDeletion(
+                              deleting: editRange, in: source,
+                              recognizesWikiLinks: recognizesWikiLinks,
+                              extraLinkRanges: extraLinkRanges,
+                              startingAt: bodyStart) {
+                editRange = expanded
             } else if replacementString == "\n" {
                 let sourcePos = NSRange(location: clampedRange.location, length: 0)
                 if mode == .render, !softBreak,
@@ -509,6 +1151,7 @@ extension MacEditorViewController: NSTextViewDelegate {
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {
+        scheduleSelectionFormatBarUpdate()
         if mode == .render && textView.hasMarkedText() { return }
         if mode == .render, !isBatchEditing, textView.textStorage?.length == (renderPresentation?.displayLength ?? (lastRenderedText as NSString).length) {
             lastRenderedSelection = textView.selectedRange()
@@ -709,6 +1352,36 @@ extension MacEditorViewController: NSTextViewDelegate {
         if photoEdit == nil, let kept = keepingPhotoLines(range, change.replacement, in: snapshot.source) {
             photoEdit = (range, kept.replacement, range.location + kept.leading + change.replacement.utf16.count)
         }
+        if mode == .render, !showSyntaxForActiveBlock, photoEdit == nil,
+           range.length == 0, !change.replacement.isEmpty {
+            let nsVisible = snapshot.visible as NSString
+            let nsSnapshot = snapshot.source as NSString
+            let bodyStart = renderBodyStart(in: snapshot.source)
+            if change.range.location <= nsVisible.length,
+               range.location >= bodyStart,
+               !MarkdownEditing.isInsideFence(snapshot.source, at: range.location, startingAt: bodyStart) {
+                var visStart = 0, visContentsEnd = 0
+                nsVisible.getLineStart(&visStart, end: nil, contentsEnd: &visContentsEnd,
+                                       for: NSRange(location: change.range.location, length: 0))
+                let srcLineRange = nsSnapshot.lineRange(for: NSRange(location: range.location, length: 0))
+                var srcContentsEnd = 0
+                nsSnapshot.getLineStart(nil, end: nil, contentsEnd: &srcContentsEnd,
+                                        for: NSRange(location: srcLineRange.location, length: 0))
+                let srcLine = nsSnapshot.substring(with: NSRange(location: srcLineRange.location, length: srcContentsEnd - srcLineRange.location))
+                if visContentsEnd == visStart + 1,
+                   visStart < nsVisible.length,
+                   nsVisible.character(at: visStart) == 0x2500,
+                   rawEditingBlockRange.map({ !NSLocationInRange(srcLineRange.location, $0) }) ?? true,
+                   Self.isThematicBreakLine(srcLine) {
+                    photoEdit = Self.horizontalRuleInsertionChange(
+                        beforeRule: change.range.location == visStart,
+                        ruleLine: srcLineRange,
+                        replacement: change.replacement,
+                        in: nsSnapshot
+                    )
+                }
+            }
+        }
         if mode == .render, photoEdit == nil, inlineTyping.isActive,
            let styled = inlineTyping.change(in: snapshot.source, displayRange: change.range, sourceRange: range,
                 replacement: change.replacement, needsBodySeparator: needsFrontmatterBodySeparator(at: range.location),
@@ -843,9 +1516,11 @@ extension MacEditorViewController: NSTextViewDelegate {
             return true
         }
         guard commandSelector == #selector(NSResponder.insertBacktab(_:)) else { return false }
-        guard let context = computeTableContext() else { return false }
-        navigateTableCell(context: context, forward: false)
-        return true
+        if let context = computeTableContext() {
+            navigateTableCell(context: context, forward: false)
+            return true
+        }
+        return outdentListWithShiftTab()
     }
 
     /// Follows the footnote at the caret without changing selection or source.

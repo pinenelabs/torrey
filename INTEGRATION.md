@@ -18,11 +18,14 @@ func makeEditor(source: String, onChange: @escaping (String) -> Void) -> MacEdit
     editor.applyEditorSettings(EditorSettings())
     editor.text = source
     editor.setMode(.highlight)
+    editor.showsSelectionFormatBar = true // optional
     editor.onTextChange = onChange // receives the full source after each edit
     return editor
 }
 #endif
 ```
+
+The floating format bar is off by default. Enable it for a single selection in an editable Text, Highlight or Render view. The bar hides during pointer tracking and input composition. Lists uses its own row controls.
 
 Do not set `text` synchronously from inside `onTextChange`.
 
@@ -67,6 +70,10 @@ The Mac editor updates a local range when it can verify that the rest of the dis
 3. Map the change to the source with the previous position map and update the Markdown. Call `IncrementalRender.edit` with the updated source, previous display string and live text storage string. If you know the original ranges, pass `nativeEdit: (display: displayRange, source: sourceRange, replacement: text)`. Torrey verifies each range against the corresponding text. You can still call the original overload without a hint.
 4. Apply the returned replacement to the live storage and restore the selection through the updated position map. Rebuild from a full render when `edit` returns `nil` or the rendering settings change.
 
+To reuse the same verified input for rendering and undo, create a `NativeTextEdit(from:to:proposed:)` in step 2. Map its `change.range` to the previous source and call `replacing(_:in:prefix:)` on the edit. An invalid range, including an endpoint inside a UTF-16 surrogate pair, returns `nil`. For a valid result, use `mapped.source` as the new document and call `state.edit(mapped, editingBlockRange: nil, renderer: renderer)` when no block is being edited as raw source. The full-render fallback still applies. Keep only the undo step returned by `mapped.undoStep(from:to:)`. If another transformation changed the text, compute undo from the actual before and after strings.
+
+At a hidden closing fence, one display position can correspond to two source positions. Preserve an explicit source caret when available. For an insertion on the code side, use `codeBlockInsertionPosition(fromRendered:in:panels:)` on the position map. For paste, pass the same render’s `codeBlockPanels` to `clipboardSourceRange(for:in:pasting:codeBlockPanels:)`. The original clipboard method remains available.
+
 `SourceUndoStep` stores the changed text in UTF-16 source coordinates. A host keeps its own selection and document revision with each step, checks the revision before calling `restoring`, and uses `inverse` for redo. Supply the individual edits for a sparse operation such as Replace All so unchanged text between matches stays out of history.
 
 ## UIKit viewport
@@ -74,6 +81,8 @@ The Mac editor updates a local range when it can verify that the rest of the dis
 Keep one `TextViewViewport` per `UITextView` on the main actor. Call `typingAnchor(in:atInsertion:)` before UIKit edits the text. Set `atInsertion` to `true` for a single typed character. Use the default for deletion, paste or autocorrection. After the edit, call `revealCaret(in:preserving:)` with the anchor only if its display position survived the change. Otherwise call `revealCaret(in:)`.
 
 Before a keyboard or display-mode change, capture `visibleCaretOffset(in:)`. If it returns a value, pass that value to `preserveCaret(in:at:)` after laying out the new presentation. In your text view’s `layoutSubviews()`, call `super.layoutSubviews()` first, then `didLayout(_:)` when scrolling is allowed. This lets the viewport correct later layout changes while respecting a user’s drag or a new selection.
+
+Use `revealSelection(in:)` to bring selected text into view. To limit decoration work to laid-out text, construct a `DecorationViewport` with TextKit’s UTF-16 viewport range, or `nil` before layout. Pass panels, code copy blocks, tables and quote bars in renderer order. The returned slices keep the original indices. Configure each visible UIKit `CodeCopyButton` with its block index and text.
 
 ## Formatting in Render
 

@@ -276,6 +276,21 @@ nonisolated public struct PositionMap: Sendable {
 
     // MARK: - Range Conversions
 
+    /// A tap after the last code character shares a display position with the
+    /// end of the hidden closing fence. Insert before the fence's line break.
+    /// A new block's single visible newline already ends its only code line,
+    /// so the stop after it is outside the block.
+    public func codeBlockInsertionPosition(fromRendered location: Int, in display: NSString,
+                                           panels: [CodeBlockPanel]) -> Int? {
+        let index = firstIndex(in: panels.indices) { NSMaxRange(panels[$0].range) >= location }
+        guard index < panels.count else { return nil }
+        let panel = panels[index]
+        guard location > 0, panel.range.length > 0, NSMaxRange(panel.range) == location, location <= display.length,
+              panel.endsWithEmptyLine || ![0x0A, 0x0D].contains(display.character(at: location - 1)) else { return nil }
+        let inside = sourcePosition(fromRendered: location, upstream: true)
+        return inside < sourcePosition(fromRendered: location) ? inside : nil
+    }
+
     /// NSRange in rendered text -> NSRange in source text.
     /// Uses downstream affinity for start and upstream affinity for end.
     public func sourceRange(fromRendered range: NSRange) -> NSRange {
@@ -288,7 +303,17 @@ nonisolated public struct PositionMap: Sendable {
     /// its hidden opening and closing syntax. A selected newline ends before
     /// the next line's prefix, even when both share a display position.
     public func clipboardSourceRange(for selection: NSRange, in display: NSString, pasting text: String = "") -> NSRange {
+        clipboardSourceRange(for: selection, in: display, pasting: text, codeBlockPanels: [])
+    }
+
+    /// Include panels from the same render to keep a paste at the last code
+    /// character on the content side of a hidden closing fence.
+    public func clipboardSourceRange(for selection: NSRange, in display: NSString, pasting text: String = "",
+                                     codeBlockPanels: [CodeBlockPanel]) -> NSRange {
         if selection.length == 0 {
+            if let inside = codeBlockInsertionPosition(fromRendered: selection.location, in: display, panels: codeBlockPanels) {
+                return NSRange(location: inside, length: 0)
+            }
             // Insert complete rows before the next row's hidden Markdown prefix.
             let atLineStart = display.lineRange(for: selection).location == selection.location
             let upstream = atLineStart && text.hasSuffix("\n")

@@ -44,7 +44,10 @@ public final class TextViewViewport {
     public func revealCaret(in view: UITextView, preserving anchor: Anchor? = nil) {
         guard view.isFirstResponder, !view.isTracking, !view.isDecelerating, view.markedTextRange == nil,
               let selection = view.selectedTextRange, selection.isEmpty else { return }
-        view.layoutIfNeeded()
+        // A forced view layout at the old scroll offset can measure an
+        // unrelated part of a long document. Locate the new line first.
+        let prepared = anchor?.isInsertion == true && prepareInsertion(in: view)
+        if !prepared { view.layoutIfNeeded() }
         let caret = view.caretRect(for: selection.start)
         let visible = view.bounds.inset(by: view.adjustedContentInset)
         guard caret.height > 0, visible.height >= caret.height else { return }
@@ -59,8 +62,50 @@ public final class TextViewViewport {
             // layout after insertText returns, even with a visible caret.
             reflow = (view.selectedRange, offset, true, .now.advanced(by: .milliseconds(600)))
         }
-        guard abs(dy) > 0.5 else { return }
+        if prepared {
+            // A wide viewport can cover many paragraphs. Move TextKit's
+            // working range with the view instead of measuring those
+            // paragraphs again at the old offset.
+            let viewport = view.traitCollection.horizontalSizeClass == .regular
+                ? view.textLayoutManager?.textViewportLayoutController : nil
+            if view.selectedRange.location == view.textStorage.length {
+                // The last line may already be below the old contentSize.
+                // At a trailing paragraph break the caret is in the extra
+                // line fragment. Locate it by text position before scrolling
+                // so a second Return doesn't remeasure the preceding pages.
+                let length = view.textStorage.length
+                if let viewport, length > 0, view.textStorage.mutableString.character(at: length - 1) == 0x0A,
+                   let content = view.textLayoutManager?.textContentManager {
+                    _ = viewport.relocateViewport(to: content.documentRange.endLocation)
+                }
+                let target = caret.minY - view.adjustedContentInset.top - offset
+                view.setContentOffset(CGPoint(x: view.contentOffset.x, y: target), animated: false)
+                viewport?.layoutViewport()
+            } else {
+                viewport?.adjustViewport(byVerticalOffset: dy)
+                _ = position(caret, in: view, at: offset)
+            }
+            view.layoutIfNeeded()
+            let revised = view.caretRect(for: selection.start)
+            let bounds = view.bounds.inset(by: view.adjustedContentInset)
+            if abs(revised.minY - bounds.minY - offset) <= 1, revised.maxY <= bounds.maxY + 0.5 { return }
+        } else if abs(dy) <= 0.5 { return }
         restore(in: view, offset: offset)
+    }
+
+    /// Ensure a small neighborhood around the new insertion before asking
+    /// UIKit for its rect. Include both sides of a paragraph break. Laying
+    /// out thousands of preceding characters here can move the line again.
+    private func prepareInsertion(in view: UITextView) -> Bool {
+        let location = view.selectedRange.location
+        guard location <= view.textStorage.length, let manager = view.textLayoutManager,
+              let content = manager.textContentManager else { return false }
+        let origin = content.documentRange.location
+        guard let start = content.location(origin, offsetBy: max(0, location - 256)),
+              let end = content.location(origin, offsetBy: min(view.textStorage.length, location + 256)),
+              let range = NSTextRange(location: start, end: end) else { return false }
+        manager.ensureLayout(for: range)
+        return true
     }
 
     /// Distance to the top of the viewport before reflow. A reader who
@@ -71,6 +116,18 @@ public final class TextViewViewport {
         let rect = view.caretRect(for: selection.start)
         guard rect.height > 0, rect.midY >= visible.minY, rect.midY <= visible.maxY else { return nil }
         return rect.minY - visible.minY
+    }
+
+    /// Reveal an explicit navigation request once the host has a window
+    /// and a usable size. A delayed first layout can ignore UIKit's scroll
+    /// request. Correct it once without pinning the reader to the target.
+    public func revealSelection(in view: UITextView) {
+        reflow = nil
+        view.scrollRangeToVisible(view.selectedRange)
+        guard !view.isTracking, !view.isDecelerating, view.markedTextRange == nil,
+              view.selectedRange.length == 0, visibleCaretOffset(in: view) == nil else { return }
+        let visible = view.bounds.inset(by: view.adjustedContentInset)
+        restore(in: view, offset: visible.height / 3)
     }
 
     /// Restore a visible caret after a change that can also reflow later,

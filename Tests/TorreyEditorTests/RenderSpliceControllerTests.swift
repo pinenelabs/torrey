@@ -127,6 +127,29 @@ import Torrey
         }
     }
 
+    func testClickAtLastCodeCharacterKeepsTypingInsideHiddenFence() throws {
+        let prefix = "Above\n\n```swift\nlet x = 1\n\nlast 🌲"
+        let suffix = "\n```\n\nBelow **here**"
+        let pair = Self.pair(prefix + suffix, showsRawBlock: false)
+        defer { pair.close() }
+        let controller = pair.current
+        let view = controller.listsEditor
+        let last = try XCTUnwrap(view.string.range(of: "last 🌲"))
+        view.setSelectedRange(NSRange(location: NSMaxRange(NSRange(last, in: view.string)), length: 0))
+        XCTAssertEqual(controller.sourceInsertionLocation, prefix.utf16.count)
+        view.insertText("!", replacementRange: view.selectedRange())
+        XCTAssertEqual(controller.text, prefix + "!" + suffix)
+        view.insertNewline(nil)
+        view.insertText("2", replacementRange: view.selectedRange())
+        XCTAssertEqual(controller.text, prefix + "!\n2" + suffix)
+        XCTAssertFalse(view.string.contains("```"))
+        XCTAssertTrue(view.string.contains("Below here"))
+        let below = try XCTUnwrap(view.string.range(of: "Below"))
+        view.setSelectedRange(NSRange(location: NSMaxRange(NSRange(below, in: view.string)), length: 0))
+        view.insertText("?", replacementRange: view.selectedRange())
+        XCTAssertEqual(controller.text, prefix + "!\n2\n```\n\nBelow? **here**")
+    }
+
     func testTypingInsideAClosedFenceMatchesFullRender() {
         let source = "Before **here**\n\n```swift\nlet x = 1\n\nreturn x\n```\n\nAfter\n\n- [ ] Task"
         let pair = Self.pair(source, showsRawBlock: false, images: true) {
