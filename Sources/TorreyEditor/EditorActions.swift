@@ -9,11 +9,17 @@ import Foundation
     public var useSelectionForFind: @MainActor () -> Void = {}
     /// Whether a Render typing style has been turned on at the insertion point.
     public var isTypingStyleActive: @MainActor (String) -> Bool = { _ in false }
+    /// The formats of the current line or selection.
+    public var activeFormats: @MainActor () -> ActiveFormats = { ActiveFormats() }
     public var toggleBold: @MainActor () -> Void
     public var toggleItalic: @MainActor () -> Void
     public var indent: @MainActor () -> Void
     public var outdent: @MainActor () -> Void
+    /// Checks or unchecks the task on the current line, or makes the line a task.
     public var toggleCheckbox: @MainActor () -> Void
+    /// Makes the selected lines tasks, or takes their task markers off. The same as
+    /// `toggleCheckbox` unless the host sets it.
+    public var toggleChecklist: @MainActor () -> Void
     public var insertLink: @MainActor () -> Void
     public var toggleHeading: @MainActor (Int) -> Void
     public var toggleStrikethrough: @MainActor () -> Void
@@ -40,6 +46,7 @@ import Foundation
         self.indent = indent
         self.outdent = outdent
         self.toggleCheckbox = toggleCheckbox
+        toggleChecklist = toggleCheckbox
         self.insertLink = insertLink
         self.toggleHeading = toggleHeading
         self.toggleStrikethrough = toggleStrikethrough

@@ -26,6 +26,8 @@ public extension EditorActions {
                 deleteTableColumn: { [weak controller] in controller?.deleteTableColumn() }
             )
         isTypingStyleActive = { [weak controller] marker in controller?.inlineTyping.contains(marker) == true }
+        toggleChecklist = { [weak controller] in controller?.toggleChecklist() }
+        activeFormats = { [weak controller] in controller?.activeFormats ?? ActiveFormats() }
         returnFromFootnote = { [weak controller] in controller?.returnFromFootnote() }
         followFootnote = { [weak controller] in controller?.followFootnote() }
         showFind = { [weak controller] in controller?.setShowFind(true, replace: false) }

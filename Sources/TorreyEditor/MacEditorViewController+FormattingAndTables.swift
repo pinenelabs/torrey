@@ -288,12 +288,14 @@ extension MacEditorViewController {
             return
         }
         let selection = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        if mode == .render {
-            if textView.selectedRange().length == 0 {
-                inlineTyping.toggle(wrapper, atRenderedCaret: textView.selectedRange().location)
-            } else if let change = MarkdownEditing.formattingInlineSelection(wrapper, in: text, selection: selection) {
+        if selection.length > 0, mode != .lists {
+            if let change = MarkdownEditing.formattingInlineSelection(wrapper, in: text, selection: selection) {
                 applyFormattingChange(change, selection: change.selectionAfter ?? selection, name: Self.undoActionName(forWrapper: wrapper))
             }
+            return
+        }
+        if mode == .render {
+            inlineTyping.toggle(wrapper, atRenderedCaret: textView.selectedRange().location)
             return
         }
         let action = InputRules.toggleWrapper(wrapper, in: text, selection: selection)
@@ -313,9 +315,11 @@ extension MacEditorViewController {
                               selection: NSRange(location: cursor, length: 0), name: "Insert Link")
     }
 
-    func formatRenderParagraphs(_ format: MarkdownEditing.ParagraphFormat, name: String) {
-        guard isEditable, let textView, !textView.hasMarkedText() else { return }
-        let selection = sourceRange(fromRendered: textView.selectedRange())
+    /// Every mode but Lists formats paragraphs by the same rules, so what `activeFormats`
+    /// reports is what choosing the format again removes.
+    func formatParagraphs(_ format: MarkdownEditing.ParagraphFormat, name: String) {
+        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
+        let selection = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
         let change = MarkdownEditing.formattingParagraphs(format, in: text, selection: selection,
             needsBodySeparator: needsFrontmatterBodySeparator(at: selection.location))
         if applyFormattingChange(change, selection: change.selectionAfter ?? selection, name: name),
@@ -325,32 +329,10 @@ extension MacEditorViewController {
     }
 
     /// Indent all lines intersecting the current selection by `tabWidth` spaces.
-    public func indentLines() {
-        if mode == .render { return formatRenderParagraphs(.indent(width: tabWidth), name: "Indent") }
-        transformSelectedLines(name: "Indent") { lines in
-            lines.map { String(repeating: " ", count: self.tabWidth) + $0 }
-        }
-    }
+    public func indentLines() { formatParagraphs(.indent(width: tabWidth), name: "Indent") }
 
     /// Outdent all selected lines by up to `tabWidth` spaces.
-    public func outdentLines() {
-        if mode == .render { return formatRenderParagraphs(.outdent(width: tabWidth), name: "Outdent") }
-        transformSelectedLines(name: "Outdent") { lines in
-            lines.map { String($0.dropFirst(min($0.prefix(while: { $0 == " " }).count, self.tabWidth))) }
-        }
-    }
-
-    private func transformSelectedLines(name: String, transform: ([String]) -> [String]) {
-        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
-        let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let range = MarkdownEditing.selectedLineRange(in: text, selection: selected)
-        let parts = MarkdownEditing.lineParts((text as NSString).substring(with: range))
-        let replacement = zip(transform(parts.map(\.body)), parts).map { $0 + $1.ending }.joined()
-        let change = MarkdownEditing.Change(range: range, replacement: replacement)
-        applyFormattingChange(change,
-                              selection: MarkdownEditing.selectionAfterLinePrefix(change, in: text, selection: selected),
-                              name: name)
-    }
+    public func outdentLines() { formatParagraphs(.outdent(width: tabWidth), name: "Outdent") }
 
     // MARK: - Block-Level Formatting
 
@@ -360,62 +342,43 @@ extension MacEditorViewController {
             setListTypes(textView.selectedListRows, to: type)
             return
         }
-        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText(), (1...6).contains(level) else { return }
-        let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let prefix = String(repeating: "#", count: level) + " "
-        if mode == .render { return formatRenderParagraphs(.prefix(prefix), name: "Heading") }
-        let change = MarkdownEditing.togglingLinePrefix(prefix, in: text, selection: selected)
-        applyFormattingChange(change,
-                              selection: MarkdownEditing.selectionAfterLinePrefix(change, in: text, selection: selected),
-                              name: "Heading")
+        guard (1...6).contains(level) else { return }
+        formatParagraphs(.prefix(String(repeating: "#", count: level) + " "), name: "Heading")
     }
 
     /// Toggle a blockquote prefix on each selected line.
-    public func toggleBlockquote() {
-        if mode == .render { return formatRenderParagraphs(.prefix("> "), name: "Blockquote") }
-        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
-        let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let change = MarkdownEditing.togglingLinePrefix("> ", in: text, selection: selected)
-        applyFormattingChange(change,
-                              selection: MarkdownEditing.selectionAfterLinePrefix(change, in: text, selection: selected),
-                              name: "Blockquote")
-    }
+    public func toggleBlockquote() { formatParagraphs(.prefix("> "), name: "Blockquote") }
 
-    /// Toggle a blockquote prefix on all lines intersecting the selection.
-    public func toggleBlockquoteLines() {
-        if mode == .render { return formatRenderParagraphs(.prefix("> "), name: "Blockquote") }
-        transformSelectedLines(name: "Blockquote") { lines in
-            let allQuoted = lines.filter { !$0.isEmpty }.allSatisfy { $0.hasPrefix("> ") }
-            return lines.map { line in
-                allQuoted ? (line.hasPrefix("> ") ? String(line.dropFirst(2)) : line) : "> " + line
-            }
-        }
-    }
+    /// The same as `toggleBlockquote()`.
+    public func toggleBlockquoteLines() { toggleBlockquote() }
 
     /// Toggle list formatting on every line touched by the selection.
     func toggleListPrefix(_ prefix: String, name: String) {
-        if mode == .render { return formatRenderParagraphs(.prefix(prefix), name: name) }
         if mode == .lists {
             setListTypes(textView.selectedListRows, to: prefix == "- " ? .bulleted : .numbered)
             return
         }
-        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
-        let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let change = MarkdownEditing.togglingLinePrefix(prefix, in: text, selection: selected)
-        let selection = MarkdownEditing.selectionAfterLinePrefix(change, in: text, selection: selected)
-        applyFormattingChange(change, selection: selection, name: name)
+        formatParagraphs(.prefix(prefix), name: name)
     }
 
     public func toggleUnorderedList() { toggleListPrefix("- ", name: "Bulleted List") }
     public func toggleOrderedList() { toggleListPrefix("1. ", name: "Numbered List") }
 
-    /// Insert a fenced code block or wrap the selection in one.
-    public func insertCodeBlock() {
-        if mode == .render { return formatRenderParagraphs(.codeBlock, name: "Insert Code Block") }
-        guard mode != .lists, isEditable, let textView, !textView.hasMarkedText() else { return }
+    /// Make the selected lines tasks, or take their task markers off. Unlike
+    /// `toggleCheckboxOnCurrentLine()`, it never checks a task.
+    public func toggleChecklist() {
+        if mode == .lists { return toggleCheckboxOnCurrentLine() }
+        formatParagraphs(.prefix("- [ ] "), name: "Checklist")
+    }
+
+    /// Put the selected lines in a fenced code block, or take them out of the one they are in.
+    public func insertCodeBlock() { formatParagraphs(.codeBlock, name: "Code Block") }
+
+    /// The formats of the current line or selection, for a Format control.
+    public var activeFormats: ActiveFormats {
+        guard mode != .lists, let textView else { return ActiveFormats() }
         let selected = mode.usesRenderedText ? sourceRange(fromRendered: textView.selectedRange()) : textView.selectedRange()
-        let change = MarkdownEditing.fencedBlock(in: text, selection: selected)
-        applyFormattingChange(change, selection: change.selectionAfter ?? selected, name: "Insert Code Block")
+        return MarkdownEditing.activeFormats(in: text, selection: selected)
     }
 
     // MARK: - List Auto-Continuation Helpers

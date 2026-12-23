@@ -557,12 +557,19 @@ public enum InputRules {
     /// - selection includes the wrappers (`**bold**` selected) → unwrap
     /// - wrappers flank the selection (`bold` selected in `**bold**`) → unwrap
     /// - plain selection → wrap it, keeping the inner text selected
-    /// - caret only → insert an empty pair with the caret in the middle
+    /// - caret only → insert an empty pair with the caret in the middle, or remove the pair it is in
     public static func toggleWrapper(_ wrapper: String, in text: String, selection: NSRange) -> WrapperAction {
         let ns = text as NSString
         let wrapLen = (wrapper as NSString).length
 
         guard selection.length > 0 else {
+            if isInsideEmptyPair(wrapper, in: ns, at: selection.location) {
+                return WrapperAction(
+                    replaceRange: NSRange(location: selection.location - wrapLen, length: 2 * wrapLen),
+                    replacement: "",
+                    selectionAfter: NSRange(location: selection.location - wrapLen, length: 0)
+                )
+            }
             return WrapperAction(
                 replaceRange: selection,
                 replacement: wrapper + wrapper,
@@ -616,6 +623,31 @@ public enum InputRules {
             replacement: wrapper + selectedStr + wrapper,
             selectionAfter: NSRange(location: selection.location + wrapLen, length: selection.length)
         )
+    }
+
+    /// How many times `unit` is repeated right before and right after `range`.
+    static func runs(of unit: unichar, around range: NSRange, in text: NSString) -> (before: Int, after: Int) {
+        var before = 0, after = 0
+        while range.location - before > 0, text.character(at: range.location - before - 1) == unit { before += 1 }
+        while NSMaxRange(range) + after < text.length, text.character(at: NSMaxRange(range) + after) == unit { after += 1 }
+        return (before, after)
+    }
+
+    /// Whether a run of `count` delimiter characters includes `wrapper`: three stars are
+    /// bold and italic, two are only bold.
+    static func delimiters(_ count: Int, include wrapper: String) -> Bool {
+        switch wrapper {
+        case "*": count == 1 || count == 3
+        case "**": count == 2 || count == 3
+        default: count == wrapper.utf16.count
+        }
+    }
+
+    /// Whether the caret is between delimiters that the caret-only toggle inserted.
+    static func isInsideEmptyPair(_ wrapper: String, in text: NSString, at location: Int) -> Bool {
+        guard let unit = wrapper.utf16.first else { return false }
+        let runs = runs(of: unit, around: NSRange(location: location, length: 0), in: text)
+        return runs.before == runs.after && delimiters(runs.before, include: wrapper)
     }
 
     /// Finds a `wrapper…wrapper` span on the selection's line whose inner text

@@ -1,0 +1,104 @@
+import Foundation
+@testable import TorreyEditor
+import XCTest
+
+final class ActiveFormatsTests: XCTestCase {
+    private func formats(_ source: String, selecting text: String? = nil, at location: Int = 0) -> ActiveFormats {
+        let selection = text.map { (source as NSString).range(of: $0) } ?? NSRange(location: location, length: 0)
+        return MarkdownEditing.activeFormats(in: source, selection: selection)
+    }
+
+    func testParagraphAtTheInsertionPoint() {
+        let cases: [(String, ActiveFormats.Paragraph?)] = [
+            ("Plain", nil), ("", nil), ("# One", .heading(level: 1)), ("## Two", .heading(level: 2)), ("### Three", .heading(level: 3)),
+            ("- [ ] Task", .checklist), ("- [x] Done", .checklist), ("  * Item", .bulletedList), ("12. Item", .numberedList),
+            ("> Quote", .quote), ("#Tag", nil), ("-Dash", nil),
+        ]
+        for (source, expected) in cases {
+            XCTAssertEqual(formats(source, at: source.utf16.count).paragraph, expected, source)
+        }
+    }
+
+    func testASelectionHasAParagraphFormatOnlyWhenEveryLineWithTextDoes() {
+        XCTAssertEqual(formats("- One\n\n- Two", selecting: "One\n\n- Two").paragraph, .bulletedList)
+        XCTAssertNil(formats("- One\nTwo", selecting: "One\nTwo").paragraph)
+        XCTAssertEqual(formats("- One\nTwo", selecting: "One\n").paragraph, .bulletedList, "The line after the break is not selected.")
+    }
+
+    func testInlineFormatsOfASelection() {
+        XCTAssertEqual(formats("a **bold** b", selecting: "bold").inlineMarkers, ["**"])
+        XCTAssertEqual(formats("a *it* b", selecting: "it").inlineMarkers, ["*"])
+        XCTAssertEqual(formats("a ~~no~~ b", selecting: "no").inlineMarkers, ["~~"])
+        XCTAssertEqual(formats("a `x` b", selecting: "x").inlineMarkers, ["`"])
+        XCTAssertEqual(formats("a plain b", selecting: "plain").inlineMarkers, [])
+        XCTAssertEqual(formats("**One**\n**Two**", selecting: "**One**\n**Two**").inlineMarkers, ["**"])
+        XCTAssertEqual(formats("**One**\nTwo", selecting: "**One**\nTwo").inlineMarkers, [], "Only one of the lines is bold.")
+        XCTAssertEqual(formats("**bold**", at: 4).inlineMarkers, [], "A caret has no selected style to remove.")
+    }
+
+    func testCodeBlockWinsOverItsContent() {
+        let source = "Intro\n```\n# not a title\n```\nEnd"
+        XCTAssertEqual(formats(source, at: 12), ActiveFormats(paragraph: .codeBlock))
+        XCTAssertNil(formats(source, at: 0).paragraph)
+        XCTAssertNil(formats(source, selecting: "title\n```\nEnd").paragraph)
+        XCTAssertNil(formats("```\nunfinished", at: 6).paragraph)
+        XCTAssertNil(formats("---\nx: |\n  ```\n  a\n  ```\n---\nBody", at: 28).paragraph)
+    }
+
+    /// What is on is what choosing it again removes.
+    func testTogglingACodeBlockTwiceRestoresTheSource() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = ["Intro", "One", "Two", "", "Next"].joined(separator: newline)
+            for text in ["One", "ne" + newline + "Tw"] {
+                let selection = (source as NSString).range(of: text)
+                let on = MarkdownEditing.togglingCodeBlock(in: source, selection: selection)
+                let fenced = (source as NSString).replacingCharacters(in: on.range, with: on.replacement)
+                XCTAssertEqual((fenced as NSString).substring(with: on.selectionAfter!), text)
+                XCTAssertEqual(MarkdownEditing.activeFormats(in: fenced, selection: on.selectionAfter!).paragraph, .codeBlock)
+                let off = MarkdownEditing.togglingCodeBlock(in: fenced, selection: on.selectionAfter!)
+                XCTAssertEqual((fenced as NSString).replacingCharacters(in: off.range, with: off.replacement), source)
+                XCTAssertEqual(off.selectionAfter, selection)
+            }
+        }
+    }
+
+    func testRemovingAnEmptyCodeBlockFromItsFenceLine() {
+        let source = "A\n```\n```\nB"
+        let change = MarkdownEditing.togglingCodeBlock(in: source, selection: NSRange(location: 3, length: 0))
+        XCTAssertEqual((source as NSString).replacingCharacters(in: change.range, with: change.replacement), "A\n\nB")
+        XCTAssertEqual(change.selectionAfter, NSRange(location: 2, length: 0))
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+@MainActor
+final class FormatMenuEditorTests: XCTestCase {
+    func testEveryFormatTurnsOnAndOffFromTheMenuInEveryMode() {
+        let paragraphs: [(ActiveFormats.Paragraph, (EditorActions) -> Void)] = [
+            (.heading(level: 1), { $0.toggleHeading(1) }), (.heading(level: 2), { $0.toggleHeading(2) }),
+            (.heading(level: 3), { $0.toggleHeading(3) }), (.checklist, { $0.toggleChecklist() }),
+            (.bulletedList, { $0.toggleUnorderedList() }), (.numberedList, { $0.toggleOrderedList() }),
+            (.quote, { $0.toggleBlockquoteLines() }), (.codeBlock, { $0.insertCodeBlock() }),
+        ]
+        let source = "Alpha\n\nBeta\n\nGamma"
+        for mode in [EditorMode.render, .text, .highlight] {
+            let controller = MacEditorViewController()
+            controller.loadViewIfNeeded()
+            controller.text = source
+            controller.setMode(mode)
+            defer { controller.finishEditingSession() }
+            let actions = EditorActions(controller: controller)
+            controller.goToSourceLocation(7)
+            XCTAssertEqual(actions.activeFormats(), ActiveFormats(), "\(mode)")
+            for (format, toggle) in paragraphs {
+                toggle(actions)
+                XCTAssertEqual(actions.activeFormats().paragraph, format, "\(mode)")
+                toggle(actions)
+                XCTAssertEqual(controller.text, source, "\(mode) \(format)")
+            }
+        }
+    }
+}
+#endif
