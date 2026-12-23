@@ -28,6 +28,10 @@ public extension EditorActions {
         isTypingStyleActive = { [weak controller] marker in controller?.inlineTyping.contains(marker) == true }
         toggleChecklist = { [weak controller] in controller?.toggleChecklist() }
         activeFormats = { [weak controller] in controller?.activeFormats ?? ActiveFormats() }
+        focusEditor = { [weak controller] in
+            guard let controller else { return }
+            controller.view.window?.makeFirstResponder(controller.activeEditorResponder)
+        }
         returnFromFootnote = { [weak controller] in controller?.returnFromFootnote() }
         followFootnote = { [weak controller] in controller?.followFootnote() }
         showFind = { [weak controller] in controller?.setShowFind(true, replace: false) }

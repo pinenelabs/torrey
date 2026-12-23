@@ -11,6 +11,8 @@ import Foundation
     public var isTypingStyleActive: @MainActor (String) -> Bool = { _ in false }
     /// The formats of the current line or selection.
     public var activeFormats: @MainActor () -> ActiveFormats = { ActiveFormats() }
+    /// Returns keyboard focus to the document, where typing goes on after the Mac Format menu.
+    public var focusEditor: @MainActor () -> Void = {}
     public var toggleBold: @MainActor () -> Void
     public var toggleItalic: @MainActor () -> Void
     public var indent: @MainActor () -> Void

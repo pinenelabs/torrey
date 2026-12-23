@@ -100,5 +100,59 @@ final class FormatMenuEditorTests: XCTestCase {
             }
         }
     }
+
+    /// A window that counts as the document's without being on screen.
+    private final class DocumentWindow: NSWindow {
+        override var canBecomeMain: Bool { true }
+    }
+
+    func testTypingWithTheMenuOpenClosesItOnceAndReachesTheDocument() throws {
+        let frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let document = DocumentWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let popover = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let other = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        for window in [document, popover, other] { window.isReleasedWhenClosed = false }
+        defer { popover.parent?.removeChildWindow(popover); [popover, document, other].forEach { $0.close() } }
+        let text = NSTextView(frame: frame)
+        document.contentView = text
+        document.addChildWindow(popover, ordered: .above)
+        let menu = TypingResumer.MonitorView()
+        popover.contentView = menu
+        defer { menu.stop() }
+        var closed = 0
+        menu.dismiss = { closed += 1 }
+        // With keyboard navigation, the popover's buttons hold the document window's focus.
+        XCTAssertTrue(document.makeFirstResponder(nil))
+        menu.focusEditor = { document.makeFirstResponder(text) }
+
+        func press(_ characters: String, code: UInt16, in window: NSWindow) throws -> Bool {
+            menu.resume(with: try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        XCTAssertFalse(try press("\u{1B}", code: 53, in: popover), "Escape is the menu's")
+        XCTAssertEqual(closed, 0)
+        XCTAssertFalse(try press("x", code: 7, in: other), "Another window's")
+        XCTAssertEqual(closed, 0)
+        // A key can name either window, and fast typing still reaches the closing popover.
+        XCTAssertTrue(try press("O", code: 31, in: document))
+        XCTAssertTrue(try press("k", code: 40, in: popover))
+        XCTAssertTrue(try press(" ", code: 49, in: popover))
+        XCTAssertEqual(text.string, "Ok ")
+        XCTAssertEqual(closed, 1)
+    }
+
+    func testKeysTheMenuKeeps() throws {
+        func key(_ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                           context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: code))
+        }
+        for navigation in [false, true] {
+            XCTAssertTrue(FormatMenuKeys.belongsToMenu(try key(53), keyboardNavigation: navigation), "Escape")
+            XCTAssertEqual(FormatMenuKeys.belongsToMenu(try key(48), keyboardNavigation: navigation), navigation, "Tab")
+            XCTAssertFalse(FormatMenuKeys.belongsToMenu(try key(0), keyboardNavigation: navigation), "A letter")
+            XCTAssertEqual(FormatMenuKeys.belongsToMenu(try key(49), keyboardNavigation: navigation), navigation, "Space")
+        }
+    }
 }
 #endif

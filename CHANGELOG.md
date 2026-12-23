@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- Redesign `FormatMenuView` as two rows of icons. Active formats are tinted, table commands appear only in a table, and the menu stays open while formats are applied. On Mac, typing closes it and goes to the document. Remove the second quote button.
 - Read the formats of the current line or selection with `ActiveFormats`, `MarkdownEditing.activeFormats` and `EditorActions.activeFormats`.
 - Choosing Code Block inside a fenced block now removes its fences instead of nesting another pair. `MarkdownEditing.togglingCodeBlock` gives hosts the same edit.
 - Apply headings, quotes, lists, checklists, indentation and inline styles in Text and Highlight with the rules Render uses, so a second choice always undoes the first and Indent repeats.
 - Apply bold, italic and strikethrough to exactly the selected words, including selections that mix styles, span lines or cover part of a link. A selection that is only partly styled becomes fully styled first. Fenced code, frontmatter, rules and table separators are left alone, and each table cell gets its own delimiters.
 - Leave blank lines between selected paragraphs unmarked, except inside a quote. Choosing an inline style twice at the caret removes its empty markers.
+- `EditorActions.focusEditor` returns keyboard focus to the document. The Mac format menu uses it when typing closes the menu.
 - `EditorActions.toggleChecklist` turns a checklist on and off. `toggleCheckbox` still checks and unchecks an item.
 
 ## 0.1.3
