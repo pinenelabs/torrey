@@ -17,7 +17,8 @@ import Foundation
     public var toggleItalic: @MainActor () -> Void
     public var indent: @MainActor () -> Void
     public var outdent: @MainActor () -> Void
-    /// Checks or unchecks the task on the current line, or makes the line a task.
+    /// Checks or unchecks the task on the current line, or makes the line a task. In Render, and
+    /// for a selection, the Mac editor turns the task markers on or off instead.
     public var toggleCheckbox: @MainActor () -> Void
     /// Makes the selected lines tasks, or takes their task markers off. The same as
     /// `toggleCheckbox` unless the host sets it.

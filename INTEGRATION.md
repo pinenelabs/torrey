@@ -86,11 +86,29 @@ Use `revealSelection(in:)` to bring selected text into view. To limit decoration
 
 ## Formatting in Render
 
-With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. When typed code starts or ends with a backtick, Torrey adds a space inside each delimiter to separate it from the content. Render hides those two spaces, including in existing spans with the same pattern. With a selection, each affected line gets its own inline delimiters. If removing them would open a fenced code block, Render leaves the selection unchanged. Use Text mode to edit the fence directly.
+With a caret, Bold, Italic, Strikethrough and Inline Code arm a typing style. The document stays unchanged until you type. The style follows the text across spaces and Backspace, and ends when you toggle it off, move the caret or start a new paragraph. Inline code is literal. When typed code starts or ends with a backtick, Torrey adds a space inside each delimiter to separate it from the content. Render hides those two spaces, including in existing spans with the same pattern. With a selection, each affected line gets its own inline delimiters. If the change would open a fenced code block, the selection stays as it is. Use Text mode to edit the fence directly.
 
-Titles, checklists, quotes, lists, indentation and code blocks apply to the current source line or every line touched by a selection. A selection ending at the start of the next line excludes it. Render defaults to two spaces per indent because four leading spaces can start a Markdown code block. Table structure editing still requires Text or Highlight.
+Titles, checklists, quotes, lists, indentation and code blocks apply to the current source line or every line touched by a selection. A selection ending at the start of the next line excludes it. Render defaults to two spaces per indent because four leading spaces can start a Markdown code block. Headings and lists leave fenced code as it is, also inside a list or quote, and a quote goes around a block only when all of it is selected. Headings leave indented code alone too. It does take lists, because Indent adds four spaces in Text and Highlight. Table structure editing still requires Text or Highlight.
 
 The Mac editor handles these actions directly. UIKit hosts can use `RenderInlineTyping` for committed text, `MarkdownEditing.formattingInlineSelection` for selected content and `MarkdownEditing.formattingParagraphs` for block edits. Restore each edit’s `selectionAfter` through the new position map.
+
+Text and Highlight apply the same rules to selected text and lines. With a caret, they insert an empty pair of delimiters, and choosing the style again before typing removes that pair. Delimiters that were typed by hand stay.
+
+## Format menu
+
+Present `FormatMenuView` in a popover or sheet. It shows the text styles, inline styles, lists, blocks and indentation as two rows of icons. Pass the `TableContext` at the caret to add row and column commands in Text or Highlight. The menu tints the formats of the current line or selection and stays open while they are applied.
+
+Pass a `dismiss` closure that closes your popover or sheet. The menu calls it for the VoiceOver escape gesture. On Mac it also calls it when someone types, then calls `focusEditor` and sends the key to the document. Without the closure the menu stays open.
+
+`EditorActions(controller:)` connects every action to the Mac editor. A UIKit host creates its own `EditorActions` and can set these properties afterward.
+
+- `activeFormats` supplies the tinted formats. Return `MarkdownEditing.activeFormats(in:selection:)` for the source and its UTF-16 selection. The default reports none. Inline styles are reported for selections of up to 20,000 UTF-16 units.
+- `isTypingStyleActive` reports a style chosen for the next typed character. In Render, return `RenderInlineTyping.contains(_:)`. In Text and Highlight, return `EmptyStylePair.contains(_:in:at:)`.
+- `toggleChecklist` turns task markers on and off for the selected lines. It defaults to the `toggleCheckbox` action.
+
+For an inline style at a caret in Text or Highlight, keep one `EmptyStylePair` per text view, apply the edit that `toggle(_:in:at:)` returns, and place the caret at its `selectionAfter`. Start a new one when the text changes in any other way, such as typing or Undo, so that typed delimiters are never mistaken for added ones. `InputRules.toggleWrapper` only adds a pair at a caret.
+
+Use `MarkdownEditing.togglingCodeBlock(in:selection:)` for the Code Block action. Inside a closed fenced block that starts at the beginning of a line, it removes the fences. A block added to a last line without a line break leaves one there when it is removed.
 
 ## Images in rendered output
 

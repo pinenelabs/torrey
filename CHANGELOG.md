@@ -1,15 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
-- Redesign `FormatMenuView` as two rows of icons. Active formats are tinted, table commands appear only in a table, and the menu stays open while formats are applied. On Mac, typing closes it and goes to the document. Remove the second quote button.
+- Redesign `FormatMenuView` as two rows of icons. Active formats are tinted, table commands appear only in a table, and the menu stays open while formats are applied. On Mac, typing calls `dismiss` and goes to the document. Remove the second quote button.
 - Read the formats of the current line or selection with `ActiveFormats`, `MarkdownEditing.activeFormats` and `EditorActions.activeFormats`.
-- Choosing Code Block inside a fenced block now removes its fences instead of nesting another pair. `MarkdownEditing.togglingCodeBlock` gives hosts the same edit.
-- Apply headings, quotes, lists, checklists, indentation and inline styles in Text and Highlight with the rules Render uses, so a second choice always undoes the first and Indent repeats.
-- Apply bold, italic and strikethrough to exactly the selected words, including selections that mix styles, span lines or cover part of a link. A selection that is only partly styled becomes fully styled first. Fenced code, frontmatter, rules and table separators are left alone, and each table cell gets its own delimiters.
-- Leave blank lines between selected paragraphs unmarked, except inside a quote. Choosing an inline style twice at the caret removes its empty markers.
+- Choosing Code Block inside a closed fenced block now removes its fences instead of nesting another pair. `MarkdownEditing.togglingCodeBlock` gives hosts the same edit.
+- Apply headings, quotes, lists, checklists, indentation and inline styles in Text and Highlight with the rules Render uses, so a second choice undoes the first and Indent repeats.
+- Leave the text of code as it is when applying headings, lists and quotes. Fenced code takes no headings or lists, also inside a list or quote, and a quote goes around a whole block. Indented code takes no headings; a quote or list marker is added to each line.
+- Apply bold, italic and strikethrough to exactly the selected words, including selections that mix styles or span lines. A selection that is only partly styled becomes fully styled first, and one that extends past an end of a link takes in the whole link. Fenced code, frontmatter, rules and table separators are left alone. In a table whose rows start with a pipe, each cell gets its own delimiters.
+- Leave blank lines between selected paragraphs unmarked, except inside a quote. Choosing an inline style twice at a caret in Text or Highlight removes the empty delimiters it added, and never ones that were typed. `EmptyStylePair` gives UIKit hosts the same.
+- Refuse an inline style that would open a fenced block, or a selection that splits a surrogate pair. This applies to selected text. A style chosen at a caret always adds its delimiters.
+- Delete or type over every line of a document in Render on Mac without leaving hidden Markdown behind, such as an empty heading’s marker or a closing code fence. Replacing the words of a one-line document keeps its heading.
 - `EditorActions.focusEditor` returns keyboard focus to the document. The Mac format menu uses it when typing closes the menu.
-- `EditorActions.toggleChecklist` turns a checklist on and off. `toggleCheckbox` still checks and unchecks an item.
+- `EditorActions.toggleChecklist` turns a checklist on and off. `toggleCheckbox` is unchanged.
 
 ## 0.1.3
 
