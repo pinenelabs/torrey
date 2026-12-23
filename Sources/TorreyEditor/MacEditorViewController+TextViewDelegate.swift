@@ -694,7 +694,9 @@ extension MacEditorViewController: NSTextViewDelegate {
             let nsSource = source as NSString
 
             // Translate rendered edit range to source coordinates
-            let sourceRange = self.sourceRange(fromRendered: affectedCharRange, insertingLineBreak: replacementString == "\n")
+            let wholeNote = wholeNoteSourceRange(affectedCharRange)
+            let sourceRange = wholeNote
+                ?? self.sourceRange(fromRendered: affectedCharRange, insertingLineBreak: replacementString == "\n")
 
             // Clamp to valid source bounds
             let clampedLocation = min(sourceRange.location, nsSource.length)
@@ -865,7 +867,7 @@ extension MacEditorViewController: NSTextViewDelegate {
                               extraLinkRanges: extraLinkRanges,
                               startingAt: bodyStart) {
                 editRange = expanded
-            } else if replacementString == "\n" {
+            } else if replacementString == "\n", wholeNote == nil {
                 let sourcePos = NSRange(location: clampedRange.location, length: 0)
                 if mode == .render, !softBreak,
                    let exit = MarkdownEditing.exitingCodeFence(in: source, selection: clampedRange, startingAt: bodyStart) {

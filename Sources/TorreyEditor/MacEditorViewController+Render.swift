@@ -954,6 +954,18 @@ extension MacEditorViewController {
         return selection
     }
 
+    /// The source behind a selection of every displayed line, as Cut and Paste map it: deleting or typing over it
+    /// must not leave the syntax Render hides at either end. Within one line the block keeps its marker instead,
+    /// so a one-line title stays a heading when its words are replaced.
+    func wholeNoteSourceRange(_ range: NSRange) -> NSRange? {
+        guard mode == .render, range.length > 0, range == textView.selectedRange(),
+              let display = textView.textStorage?.mutableString,
+              range == NSRange(location: 0, length: display.length) else { return nil }
+        var firstLineEnd = 0
+        display.getLineStart(nil, end: nil, contentsEnd: &firstLineEnd, for: NSRange(location: 0, length: 0))
+        return firstLineEnd < display.length ? clipboardSourceRange(range) : nil
+    }
+
     func replaceMarkdownSelection(with markdown: String) -> Bool {
         guard mode == .render, isEditable, !textView.hasMarkedText(),
               textView.selectedRanges.count == 1 else { return false }

@@ -1364,7 +1364,8 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
             self.compositionSelection = replaced
             self.compositionUserSelection = self.textView.selectedRange()
             self.compositionSource = self.mode.usesRenderedText
-                ? (self.sourceRange(fromRendered: replaced), self.sourceRevision) : (replaced, self.sourceRevision)
+                ? (self.wholeNoteSourceRange(replaced) ?? self.sourceRange(fromRendered: replaced), self.sourceRevision)
+                : (replaced, self.sourceRevision)
             self.compositionStartRevisions = (self.textView.storageEditRevision, self.textView.compositionEditRevision)
         }
         textView.onCommitTextComposition = { [weak self] in self?.commitTextComposition() }

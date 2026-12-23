@@ -439,6 +439,46 @@ final class RenderEdgeCaseEditingTests: XCTestCase {
         XCTAssertEqual(controller2.text, source)
     }
 
+    /// Deleting or typing over every displayed line leaves nothing Render hid, such as a last empty heading's
+    /// marker or a closing code fence, and one Undo brings the note back.
+    func testReplacingTheWholeNoteTakesItsHiddenSyntax() throws {
+        for source in ["# Title\nBody", "Intro\n### ", "Intro\n> ", "Text\n\n```\ncode\n```", "One\n\nA [site](u)", "**A**\n\n**B**", "> \nBody"] {
+            for key in ["", "X", "\n", "日"] {
+                for showSyntax in [false, true] {
+                    let (controller, window) = editor(source, showSyntax: showSyntax)
+                    defer { controller.finishEditingSession(); window.close() }
+                    let view = controller.listsEditor
+                    view.selectAll(nil)
+                    switch key {
+                    case "": view.deleteBackward(nil)
+                    case "\n": view.insertNewline(nil)
+                    case "日":
+                        view.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+                        view.insertText(key, replacementRange: NSRange(location: NSNotFound, length: 0))
+                    default: view.insertText(key, replacementRange: view.selectedRange())
+                    }
+                    let note = "\(source.debugDescription) replaced by \(key.debugDescription), syntax shown \(showSyntax)"
+                    XCTAssertEqual(controller.text, key, note)
+                    XCTAssertEqual(view.string, key, note)
+                    try XCTUnwrap(view.undoManager).undo()
+                    XCTAssertEqual(controller.text, source, note)
+                }
+            }
+        }
+    }
+
+    /// Within one line the block keeps its marker: a title stays a heading when its words are replaced.
+    func testReplacingAOneLineTitleKeepsItsHeading() {
+        let (controller, window) = editor("# Title")
+        defer { controller.finishEditingSession(); window.close() }
+        let view = controller.listsEditor
+        view.selectAll(nil)
+        view.deleteBackward(nil)
+        XCTAssertEqual(controller.text, "# ")
+        view.insertText("New", replacementRange: view.selectedRange())
+        XCTAssertEqual(controller.text, "# New")
+    }
+
     func testSelectAllThenLeftArrowClampsOutOfHiddenListPrefixBeforeTyping() {
         let (controller, window) = editor("- [ ] item")
         defer { controller.finishEditingSession(); window.close() }
