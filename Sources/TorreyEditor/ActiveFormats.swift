@@ -26,17 +26,17 @@ extension MarkdownEditing {
     static let activeInlineFormatLimit = 20_000
 
     public static func activeFormats(in source: String, selection: NSRange) -> ActiveFormats {
-        guard selection.location >= 0, NSMaxRange(selection) <= source.utf16.count else { return ActiveFormats() }
+        guard isWholeCharacters(selection, in: source) else { return ActiveFormats() }
         if enclosingCodeBlock(in: source, selection: selection) != nil { return ActiveFormats(paragraph: .codeBlock) }
         let text = source as NSString
-        let lines = lineParts(text.substring(with: selectedLineRange(in: source, selection: selection))).map { paragraphParts(of: $0.body) }
+        let range = selectedLineRange(in: source, selection: selection)
+        let lines = paragraphLines(lineParts(text.substring(with: range)), at: range, in: source)
         var formats = ActiveFormats()
-        if let kind = lines.first(where: { !($0.kind.isEmpty && $0.content.isEmpty) })?.kind, paragraphState(of: lines, for: kind).removes {
+        let kinds = Set(lines.filter { !$0.kind.isEmpty && $0.takes($0.kind) }.map(\.kind))
+        if let kind = kinds.first(where: { kind in paragraphState(of: lines.filter { $0.takes(kind) }, for: kind).removes }) {
             formats.paragraph = .init(prefix: kind)
         }
-        if selection.length == 0 {
-            formats.inlineMarkers = Set(["**", "*", "~~", "`"].filter { InputRules.isInsideEmptyPair($0, in: text, at: selection.location) })
-        } else if selection.length <= activeInlineFormatLimit {
+        if selection.length > 0, selection.length <= activeInlineFormatLimit {
             let selected = InlineSelection(source, selection: selection)
             formats.inlineMarkers = Set(["**", "*", "~~", "`"].filter(selected.isOn))
         }
@@ -76,8 +76,14 @@ extension MarkdownEditing {
             start + min(max(0, position - block.content.location), content.utf16.count)
         }
         let first = moved(selection.location)
+        var last = moved(NSMaxRange(selection))
+        // A selection that ends with the code's last break ends with the one that stays.
+        if selection.length > 0, ending > 0, NSMaxRange(selection) == NSMaxRange(block.content) {
+            let after = (source as NSString).lineRange(for: closing)
+            last += NSMaxRange(after) - NSMaxRange(closing)
+        }
         return Change(range: NSRange(location: start, length: NSMaxRange(closing) - start), replacement: content,
-                      selectionAfter: NSRange(location: first, length: moved(NSMaxRange(selection)) - first))
+                      selectionAfter: NSRange(location: first, length: last - first))
     }
 }
 

@@ -25,7 +25,7 @@ public extension EditorActions {
                 insertTableColumnAfter: { [weak controller] in controller?.insertTableColumnAfter() },
                 deleteTableColumn: { [weak controller] in controller?.deleteTableColumn() }
             )
-        isTypingStyleActive = { [weak controller] marker in controller?.inlineTyping.contains(marker) == true }
+        isTypingStyleActive = { [weak controller] marker in controller?.isTypingStyleActive(marker) == true }
         toggleChecklist = { [weak controller] in controller?.toggleChecklist() }
         activeFormats = { [weak controller] in controller?.activeFormats ?? ActiveFormats() }
         focusEditor = { [weak controller] in

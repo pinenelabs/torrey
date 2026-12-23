@@ -17,17 +17,17 @@ struct InlineSelection {
         self.source = text
         range = MarkdownEditing.selectedLineRange(in: source, selection: selection)
         let bodyStart = MarkdownFrontmatter.prefixRange(in: source).map(NSMaxRange) ?? 0
-        var blocks = MarkdownEditing.codeBlocks(in: text, startingAt: bodyStart)[...]
+        var blocks = MarkdownEditing.codeRanges(in: source, lines: range)[...]
         var segments: [InlineSegment] = []
         var start = range.location
         for part in MarkdownEditing.lineParts(text.substring(with: range)) {
             let lineStart = start
             start += part.body.utf16.count + part.ending.utf16.count
-            while let block = blocks.first, NSMaxRange(block.range) <= lineStart { blocks.removeFirst() }
-            guard lineStart >= bodyStart, blocks.first.map({ $0.range.location > lineStart }) ?? true,
-                  !Self.isStructural(part.body) else { continue }
+            while let block = blocks.first, NSMaxRange(block) <= lineStart { blocks.removeFirst() }
+            guard lineStart >= bodyStart, !Self.isStructural(part.body) else { continue }
             for content in Self.contents(of: part.body) {
                 let content = NSRange(location: lineStart + content.location, length: content.length)
+                if let block = blocks.first, NSLocationInRange(content.location, block) { continue }
                 let selected = Self.trimmed(NSIntersectionRange(selection, content), in: text)
                 guard selected.length > 0 else { continue }
                 segments.append(InlineSegment(text: text.substring(with: content), start: content.location,
@@ -55,17 +55,12 @@ struct InlineSelection {
             let edit: InlineSegment.Edit
             if marker == "`" {
                 edit = segment.settingCode(on)
-                // Use the same rule as Return, including up to three leading spaces.
-                // Exposing a literal fence would capture subsequent lines.
-                let line = source.lineRange(for: NSRange(location: segment.start, length: 0)).location
-                let before = source.substring(with: NSRange(location: line, length: segment.start - line))
-                let updated = before + edit.text
-                if MarkdownEditing.isInsideFence(updated, at: updated.utf16.count) { return nil }
             } else if let style = InlineStyles(marker: marker) {
                 edit = segment.setting(style, on, tokenizer: tokenizer)
             } else {
-                return nil
+                edit = segment.togglingWrapper(marker)
             }
+            if opensFence(edit.text, at: segment.start) { return nil }
             changed = changed || edit.text != segment.text
             replacement += source.substring(with: NSRange(location: position, length: segment.start - position))
             let selected = NSRange(location: range.location + replacement.utf16.count + edit.selection.location,
@@ -77,6 +72,15 @@ struct InlineSelection {
         guard changed, let kept else { return nil }
         replacement += source.substring(with: NSRange(location: position, length: NSMaxRange(range) - position))
         return .init(range: range, replacement: replacement, selectionAfter: kept)
+    }
+
+    /// Whether a segment's new text would start a fenced block, which captures the lines after it.
+    /// Return uses the same rule. The text can follow a list or quote marker, but not another cell.
+    private func opensFence(_ text: String, at start: Int) -> Bool {
+        guard text.contains("```") || text.contains("~~~") else { return false }
+        let line = source.lineRange(for: NSRange(location: start, length: 0)).location
+        let before = source.substring(with: NSRange(location: line, length: start - line))
+        return !before.contains("|") && [text, before + text].contains { MarkdownEditing.isInsideFence($0, at: $0.utf16.count) }
     }
 
     /// Rules, setext underlines and table separators.
@@ -99,8 +103,10 @@ struct InlineSelection {
         ), marker.range.length > 0 {
             let isHeading = text.character(at: start) == 0x23
             start = NSMaxRange(marker.range)
-            if isHeading { break }
+            if isHeading { return [NSRange(location: start, length: length - start)] }
         }
+        // A rule or table separator can also be in a list or quote.
+        guard !isStructural(text.substring(from: start)) else { return [] }
         return [NSRange(location: start, length: length - start)]
     }
 
@@ -207,6 +213,23 @@ private struct InlineSegment {
         let plain = [content.inserting(style, on, for: changed).flatMap(accepted)].compactMap { $0 } + rewritten[0]
         let choices = plain.isEmpty ? rewritten.dropFirst().first { !$0.isEmpty } ?? [] : plain
         return choices.min { $0.text.utf16.count < $1.text.utf16.count } ?? (text, selection)
+    }
+
+    /// A host's own delimiter, such as `==`, which the tokenizer does not know.
+    func togglingWrapper(_ wrapper: String) -> Edit {
+        let line = text as NSString, size = wrapper.utf16.count
+        var range = selection
+        let selected = line.substring(with: range)
+        // On the first or last of several lines, the selection can hold only one of the pair.
+        if selected.hasSuffix(wrapper), !selected.hasPrefix(wrapper), range.location >= size,
+           line.substring(with: NSRange(location: range.location - size, length: size)) == wrapper {
+            range = NSRange(location: range.location - size, length: range.length + size)
+        } else if selected.hasPrefix(wrapper), !selected.hasSuffix(wrapper), NSMaxRange(range) + size <= line.length,
+                  line.substring(with: NSRange(location: NSMaxRange(range), length: size)) == wrapper {
+            range.length += size
+        }
+        let action = InputRules.toggleWrapper(wrapper, in: text, selection: range)
+        return (line.replacingCharacters(in: action.replaceRange, with: action.replacement), action.selectionAfter)
     }
 
     // MARK: Inline code
@@ -351,16 +374,20 @@ private struct InlineContent {
 
     /// `range` and every span that overlaps it or is apart from it only by spaces.
     private func connected(_ range: Range<Int>, to spans: [Span]) -> Range<Int> {
-        var range = range
-        while true {
-            var gap = range
-            while gap.lowerBound > 0, InlineSegment.isSpace(units[gap.lowerBound - 1]) { gap = gap.lowerBound - 1..<gap.upperBound }
-            while gap.upperBound < units.count, InlineSegment.isSpace(units[gap.upperBound]) { gap = gap.lowerBound..<gap.upperBound + 1 }
-            let joined = spans.filter { $0.content.lowerBound <= gap.upperBound && $0.content.upperBound >= gap.lowerBound }
-                .reduce(range) { Self.union($0, $1.content) }
-            if joined == range { return range }
-            range = joined
+        var joined = range, isFirst = true
+        for next in (spans.map(\.content) + [range]).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if isFirst { joined = next; isFirst = false; continue }
+            var end = joined.upperBound
+            while end < next.lowerBound, InlineSegment.isSpace(units[end]) { end += 1 }
+            if end >= next.lowerBound {
+                joined = Self.union(joined, next)
+            } else if joined.lowerBound <= range.lowerBound, range.upperBound <= joined.upperBound {
+                return joined
+            } else {
+                joined = next
+            }
         }
+        return joined
     }
 
     /// The smallest edit: the style's own delimiters come off, and one new pair goes on.

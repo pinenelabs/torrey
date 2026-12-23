@@ -62,6 +62,28 @@ final class ActiveFormatsTests: XCTestCase {
         }
     }
 
+    func testTogglingACodeBlockKeepsMixedLineBreaks() {
+        for source in ["a\rb\nc", "a\r\nb\rc\n", "a\nb\r\nc", "a\nb\n"] {
+            let on = MarkdownEditing.togglingCodeBlock(in: source, selection: (source as NSString).range(of: "b"))
+            let fenced = (source as NSString).replacingCharacters(in: on.range, with: on.replacement)
+            let off = MarkdownEditing.togglingCodeBlock(in: fenced, selection: on.selectionAfter!)
+            XCTAssertEqual((fenced as NSString).replacingCharacters(in: off.range, with: off.replacement), source, fenced.debugDescription)
+        }
+    }
+
+    func testTogglingACodeBlockKeepsASelectionOfItsLastBreak() {
+        for source in ["abc\r\ndef\r", "abc\ndef\r\n", "a\n", "a\n\nb\r"] {
+            let all = NSRange(location: 0, length: source.utf16.count)
+            for next in ["", "after"] {
+                let on = MarkdownEditing.togglingCodeBlock(in: source + next, selection: all)
+                let fenced = ((source + next) as NSString).replacingCharacters(in: on.range, with: on.replacement)
+                let off = MarkdownEditing.togglingCodeBlock(in: fenced, selection: on.selectionAfter!)
+                XCTAssertEqual((fenced as NSString).replacingCharacters(in: off.range, with: off.replacement), source + next)
+                XCTAssertEqual(off.selectionAfter, all, fenced.debugDescription)
+            }
+        }
+    }
+
     func testRemovingAnEmptyCodeBlockFromItsFenceLine() {
         let source = "A\n```\n```\nB"
         let change = MarkdownEditing.togglingCodeBlock(in: source, selection: NSRange(location: 3, length: 0))
@@ -92,12 +114,56 @@ final class FormatMenuEditorTests: XCTestCase {
             let actions = EditorActions(controller: controller)
             controller.goToSourceLocation(7)
             XCTAssertEqual(actions.activeFormats(), ActiveFormats(), "\(mode)")
+            for (marker, toggle) in [("**", actions.toggleBold), ("*", actions.toggleItalic), ("~~", actions.toggleStrikethrough), ("`", actions.toggleInlineCode)] {
+                toggle()
+                XCTAssertTrue(actions.isTypingStyleActive(marker), "\(mode) \(marker)")
+                XCTAssertEqual(controller.text == source, mode == .render)
+                toggle()
+                XCTAssertFalse(actions.isTypingStyleActive(marker), "\(mode) \(marker)")
+                XCTAssertEqual(controller.text, source, "\(mode) \(marker)")
+            }
             for (format, toggle) in paragraphs {
                 toggle(actions)
                 XCTAssertEqual(actions.activeFormats().paragraph, format, "\(mode)")
                 toggle(actions)
                 XCTAssertEqual(controller.text, source, "\(mode) \(format)")
             }
+        }
+    }
+
+    /// Delimiters typed where a style was chosen and undone look the same, and stay.
+    func testTypedDelimitersAreNotAStyleChosenAtTheCaret() throws {
+        for mode in [EditorMode.text, .highlight] {
+            let controller = MacEditorViewController()
+            controller.loadViewIfNeeded()
+            controller.text = "2  3"
+            // The undo history is the window's.
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = controller
+            controller.setMode(mode)
+            window.makeFirstResponder(controller.listsEditor)
+            defer { controller.finishEditingSession(); window.close() }
+            let actions = EditorActions(controller: controller), view = try XCTUnwrap(controller.textView)
+            let undo = try XCTUnwrap(view.undoManager)
+            controller.goToSourceLocation(2)
+            actions.toggleItalic()
+            XCTAssertEqual(controller.text, "2 ** 3")
+            undo.undo()
+            XCTAssertEqual(controller.text, "2  3")
+            XCTAssertFalse(actions.isTypingStyleActive("*"))
+            undo.redo()
+            controller.goToSourceLocation(3)
+            XCTAssertTrue(actions.isTypingStyleActive("*"), "Redo brings back the pair")
+            undo.undo()
+            view.insertText("**", replacementRange: NSRange(location: 2, length: 0))
+            XCTAssertEqual(controller.text, "2 ** 3")
+            controller.goToSourceLocation(3)
+            XCTAssertFalse(actions.isTypingStyleActive("*"))
+            actions.toggleItalic()
+            XCTAssertEqual(controller.text, "2 **** 3")
+            actions.toggleItalic()
+            XCTAssertEqual(controller.text, "2 ** 3")
         }
     }
 

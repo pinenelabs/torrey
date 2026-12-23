@@ -798,6 +798,9 @@ public final class MacEditorViewController: NSViewController, NSMenuItemValidati
     /// the cursor.
     var rawEditingBlockRange: NSRange?
     var inlineTyping = RenderInlineTyping()
+    /// The styles chosen at a caret in Text and Highlight, and the `sourceRevision` that
+    /// choosing them made. The same text at another revision was typed.
+    var emptyStylePair = (pair: EmptyStylePair(), revision: 0)
     /// The heading block a Backspace at its visible start revealed
     /// (`revealHeadingMarker`): its source start, and the source it was last
     /// shown with. `reRender` alone decides whether it still shows raw (see

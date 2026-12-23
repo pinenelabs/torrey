@@ -549,8 +549,10 @@ public enum MarkdownEditing {
         }
         let fence = String(repeating: "`", count: max(3, longest + 1))
         let newline = lineParts(text).first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
-        let trailing = lineParts(content).last?.ending.isEmpty == false ? "" : newline
-        return Change(range: range, replacement: fence + newline + content + trailing + fence + newline,
+        // The last line's own break goes after the block, so removing the fences brings it back.
+        let ending = lineParts(content).last?.ending ?? ""
+        let after = ending.isEmpty ? newline : ending
+        return Change(range: range, replacement: fence + newline + content + (ending.isEmpty ? newline : "") + fence + after,
                       selectionAfter: NSRange(location: selection.location + fence.utf16.count + newline.utf16.count,
                                               length: selection.length))
     }

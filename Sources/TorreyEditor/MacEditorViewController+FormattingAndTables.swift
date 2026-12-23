@@ -298,9 +298,21 @@ extension MacEditorViewController {
             inlineTyping.toggle(wrapper, atRenderedCaret: textView.selectedRange().location)
             return
         }
-        let action = InputRules.toggleWrapper(wrapper, in: text, selection: selection)
-        applyFormattingChange(.init(range: action.replaceRange, replacement: action.replacement),
-                              selection: action.selectionAfter, name: Self.undoActionName(forWrapper: wrapper))
+        var pair = emptyStylePair.revision == sourceRevision ? emptyStylePair.pair : EmptyStylePair()
+        let action = selection.length == 0 ? pair.toggle(wrapper, in: text, at: selection.location)
+            : InputRules.toggleWrapper(wrapper, in: text, selection: selection)
+        if applyFormattingChange(.init(range: action.replaceRange, replacement: action.replacement),
+                                 selection: action.selectionAfter, name: Self.undoActionName(forWrapper: wrapper)) {
+            emptyStylePair = (pair, sourceRevision)
+        }
+    }
+
+    /// Whether the next typed character gets a style chosen at the caret.
+    func isTypingStyleActive(_ marker: String) -> Bool {
+        if mode == .render { return inlineTyping.contains(marker) }
+        guard !mode.usesRenderedText, emptyStylePair.revision == sourceRevision,
+              let selection = textView?.selectedRange(), selection.length == 0 else { return false }
+        return emptyStylePair.pair.contains(marker, in: text, at: selection.location)
     }
 
     /// Insert a Markdown link. With selection: `[selection]()` (cursor inside parens).
