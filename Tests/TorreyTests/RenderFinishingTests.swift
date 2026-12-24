@@ -72,7 +72,7 @@ final class RenderFinishingTests: XCTestCase {
     }
 
     /// Edits as render records them: links anywhere, then per checkbox line
-    /// the attachment, the line's indent, and dimming of its text.
+    /// the attachment, the line's list layout, and dimming of its text.
     private func randomEdits(in string: NSAttributedString, images: [PlatformImage], _ rng: inout SplitMix64) -> [MarkdownRenderer.OutputEdit] {
         let text = string.string as NSString
         var edits: [MarkdownRenderer.OutputEdit] = []
@@ -89,7 +89,9 @@ final class RenderFinishingTests: XCTestCase {
             if box.location != NSNotFound {
                 let boxLength = box.location + 1 < line.length && line.character(at: box.location + 1) == 0xFE0E ? 2 : 1
                 edits.append(.checkbox(rng.pick(images), NSRange(location: lineStart + box.location, length: boxLength)))
-                edits.append(.headIndent(CGFloat(rng.int(10...40)), NSRange(location: lineStart, length: lineEnd - lineStart)))
+                let layout = RenderedListLayout(leadingLength: 0, separatorRange: NSRange(location: 0, length: 0),
+                                                markerIndent: CGFloat(rng.int(0...10)), textIndent: CGFloat(rng.int(10...40)))
+                edits.append(.listLayout(layout, NSRange(location: lineStart, length: lineEnd - lineStart)))
                 let textStart = lineStart + box.location + boxLength
                 if contentsEnd > textStart { edits.append(.dim(NSRange(location: textStart, length: contentsEnd - textStart))) }
             }
@@ -134,21 +136,12 @@ final class RenderFinishingTests: XCTestCase {
                 #endif
                 string.replaceCharacters(in: range, with: replacement)
                 fix(NSRange(location: range.location, length: replacement.length))
-            case .headIndent(let indent, let range):
-                if let style = string.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle {
-                    let updated = style.mutableCopy() as! NSMutableParagraphStyle
-                    updated.headIndent = indent
-                    string.addAttribute(.paragraphStyle, value: updated, range: range)
-                    fix(range)
-                }
             case .dim(let range):
                 string.addAttribute(.foregroundColor, value: PlatformColor.secondaryLabel, range: range)
                 fix(range)
-            #if os(macOS)
             case .listLayout(let layout, let range):
                 layout.apply(to: string, paragraph: range)
                 fix(range)
-            #endif
             }
         }
         return string
@@ -218,7 +211,6 @@ final class RenderFinishingTests: XCTestCase {
         XCTAssertNil(difference(pieces, expected))
     }
 
-    #if os(macOS)
     func testListLayoutAcrossFinishingPieces() throws {
         let text = String(repeating: "• Bullet text\n123. Numbered text\n  ☐\u{FE0E}  Task text\n", count: 1_500)
         let styled = NSMutableAttributedString(string: text, attributes: [
@@ -244,7 +236,6 @@ final class RenderFinishingTests: XCTestCase {
         XCTAssertGreaterThan(styled.length, 65_536)
         XCTAssertNil(difference(pieces, expected))
     }
-    #endif
 
     func testPieceStartsAreSafeParagraphStarts() {
         var rng = SplitMix64(state: 42)

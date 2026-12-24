@@ -120,7 +120,7 @@ nonisolated package struct RenderPresentation: Sendable {
     package private(set) var fallbackLocations: [Int]
     /// The fonts the state was built for and what they draw without fallback.
     private let fonts: Fonts
-    private var wideMarkers: [Int: MarkdownRenderer.WideMarker]
+    private var wideMarker: MarkdownRenderer.WideMarker?
     /// Lets edits add or remove line breaks and blank or unblank lines
     /// when enabled. Off by default.
     package var allowsLineStructureChanges = false
@@ -211,7 +211,7 @@ nonisolated package struct RenderPresentation: Sendable {
         facts = MarkdownSpliceFacts(source: source, tokens: result.sourceTokens, parsed: parsed, lineCrossings: result.lineCrossings,
                                     recognizesFrontmatter: renderer.recognizesFrontmatter, recognizesWikiLinks: renderer.recognizesWikiLinks,
                                     recognizesObsidianEmbeds: renderer.recognizesObsidianEmbeds, extraHazards: foreign)
-        wideMarkers = result.wideMarkers
+        wideMarker = result.wideMarker
         fonts = Fonts(renderer)
         fallbackLocations = Self.fallbackLocations(in: rendered, drawing: fonts.covered)
     }
@@ -463,7 +463,7 @@ nonisolated package struct RenderPresentation: Sendable {
         /// The window, in the new source.
         let window: NSRange
         let text: NSAttributedString
-        let wideMarkers: [Int: MarkdownRenderer.WideMarker]
+        let wideMarker: MarkdownRenderer.WideMarker?
         /// Stage-0 edits, in the new source.
         let edits: [PositionMap.EditSpan]
         /// Task items: checkbox ranges in the window's rendered text, original ranges in the new source.
@@ -511,7 +511,7 @@ nonisolated package struct RenderPresentation: Sendable {
                                                blockLiteralRanges: [], references: [])
             : MarkdownImageParser.ParsedSource(text)
         let out = renderer.render(text, editingBlockRange: raw.map { NSRange(location: $0.location - shift, length: $0.length) },
-                                  blockImages: blockImages, parsed: parsed, listWidths: wideMarkers.mapValues(\.width),
+                                  blockImages: blockImages, parsed: parsed, listGutterWidth: wideMarker?.width,
                                   imageRendering: imageRendering)
         // Wrapped cell offsets and expanded table selections are document-relative.
         guard !out.tableLayouts.contains(where: { $0.isWrapped || (!$0.isGrid && $0.requiredWidth != nil) }) else {
@@ -574,7 +574,7 @@ nonisolated package struct RenderPresentation: Sendable {
                                                   kind: $0.kind, prefixLength: $0.prefixLength, nestingLevel: $0.nestingLevel) }
         let crossings = (out.lineCrossings + foreign).map { NSRange(location: $0.location + shift, length: $0.length) }
         let hazards = MarkdownSpliceFacts.hazards(tokens: placed, lineCrossings: crossings, literals: [], references: [], in: new)
-        return WindowRender(window: window, text: out.attributedString, wideMarkers: out.wideMarkers,
+        return WindowRender(window: window, text: out.attributedString, wideMarker: out.wideMarker,
                             edits: edits.map { (sourceOffset: $0.sourceOffset + shift, sourceLength: $0.sourceLength, renderedLength: $0.renderedLength) },
                             taskItems: tasks, barsByLevel: levels, links: out.links, headings: out.headingSourceStarts, tableLayouts: out.tableLayouts,
                             literals: literals, blocks: fence.map { [$0] } ?? [], panels: out.codeBlockPanels, hazards: hazards)
@@ -652,11 +652,9 @@ nonisolated package struct RenderPresentation: Sendable {
             - map.renderedPosition(fromSource: window.location, inStage: 0)
         // A wider marker, or losing the marker that established the shared
         // width, may reindent list items anywhere in the document.
-        for (level, marker) in render.wideMarkers where marker.width > (wideMarkers[level]?.width ?? 0) {
-            throw .windowRender
-        }
-        for (level, marker) in wideMarkers where start <= marker.location && marker.location < end {
-            guard render.wideMarkers[level]?.width == marker.width else { throw .windowRender }
+        if let marker = render.wideMarker, marker.width > (wideMarker?.width ?? 0) { throw .windowRender }
+        if let wideMarker, start <= wideMarker.location, wideMarker.location < end {
+            guard render.wideMarker?.width == wideMarker.width else { throw .windowRender }
         }
         guard !fallbackLocations.isEmpty else { return }
         let first = MarkdownSpliceFacts.count(of: fallbackLocations) { $0 < start }
@@ -759,15 +757,15 @@ nonisolated package struct RenderPresentation: Sendable {
                                       originalRange: NSRange(location: $0.originalRange.location + delta, length: $0.originalRange.length),
                                       isChecked: $0.isChecked)
         }
-        for (level, marker) in wideMarkers where marker.location >= renderedStart {
+        if let marker = wideMarker, marker.location >= renderedStart {
             let location: Int
             if marker.location < oldEnd {
-                guard let replacement = render.wideMarkers[level] else { throw .selfCheck }
+                guard let replacement = render.wideMarker else { throw .selfCheck }
                 location = renderedStart + replacement.location
             } else {
                 location = marker.location + renderedDelta
             }
-            wideMarkers[level] = .init(location: location, width: marker.width)
+            wideMarker = .init(location: location, width: marker.width)
         }
         // Rendered decorations, by rendered location.
         spliceCodePanels(render.panels, from: renderedStart, to: oldEnd, delta: renderedDelta)
@@ -1141,7 +1139,7 @@ nonisolated package struct RenderPresentation: Sendable {
             let first = zip(actual.taskItems, expected.taskItems).first { $0 != $1 }
             return "task items (\(actual.taskItems.count) vs \(expected.taskItems.count)) first difference \(String(describing: first))"
         }
-        if actual.wideMarkers.mapValues(\.width) != expected.wideMarkers.mapValues(\.width) { return "list widths" }
+        if actual.wideMarker?.width != expected.wideMarker?.width { return "list gutter" }
         if actual.links != expected.links { return "links" }
         if actual.headingSourceStarts != expected.headingSourceStarts { return "heading starts" }
         if actual.codeBlockPanels != expected.codeBlockPanels { return "code blocks \(actual.codeBlockRanges) vs \(expected.codeBlockRanges)" }

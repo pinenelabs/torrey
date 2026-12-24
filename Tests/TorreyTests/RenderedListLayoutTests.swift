@@ -18,7 +18,6 @@ final class RenderedListLayoutTests: XCTestCase {
         }
         let indent = try XCTUnwrap(styles.first).headIndent
         for style in styles {
-            XCTAssertEqual(style.firstLineHeadIndent, 0)
             XCTAssertEqual(style.headIndent, indent)
             XCTAssertEqual(style.tabStops.first?.location, indent)
         }

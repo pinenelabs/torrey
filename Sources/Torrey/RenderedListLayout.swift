@@ -1,11 +1,17 @@
-#if os(macOS)
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
 import AppKit
+#endif
 
 /// A shared marker gutter and hanging text column for rendered list paragraphs.
+/// The gutter is as wide in every list and at every indentation level, and each
+/// marker is centered in it: checkboxes, bullets and numbers share one axis.
 /// Prefix substitutions keep their UTF-16 lengths, preserving the source map.
 nonisolated struct RenderedListLayout {
     let leadingLength: Int
     let separatorRange: NSRange
+    /// Where the line starts: the marker's leading edge.
     let markerIndent: CGFloat
     let textIndent: CGFloat
     /// Extra advance on a continuation line's first leading space, so its literal
@@ -17,26 +23,30 @@ nonisolated struct RenderedListLayout {
         let leadingLength: Int
         let separatorRange: NSRange
         let columns: Int
+        let markerWidth: CGFloat
         /// Rendered ranges of this item's continuation lines: indented lines directly under it.
         var continuations: [(range: NSRange, leadingLength: Int)] = []
     }
 
     /// Space between a list marker (checkbox, bullet, or number) and the text column.
-    static func markerGap(for bodyFont: NSFont, spaceWidth: CGFloat) -> CGFloat {
+    static func markerGap(for bodyFont: PlatformFont, spaceWidth: CGFloat) -> CGFloat {
         max(spaceWidth * 1.5, bodyFont.pointSize * 0.85)
     }
 
+    /// - Parameter gutterWidth: The gutter of the document `styled` is a window of, if wider than a checkbox.
+    /// - Parameter record: Called with the widest marker, if one is wider than a checkbox.
     static func edits(tokens: [Token], in styled: NSAttributedString, editingRange: NSRange?,
-                      bodyFont: NSFont, checkboxSize: CGFloat, listWidths: [Int: CGFloat] = [:],
-                      record: ([Int: MarkdownRenderer.WideMarker]) -> Void = { _ in }) -> [MarkdownRenderer.OutputEdit] {
+                      bodyFont: PlatformFont, checkboxSize: CGFloat, gutterWidth: CGFloat? = nil,
+                      record: (MarkdownRenderer.WideMarker?) -> Void = { _ in }) -> [MarkdownRenderer.OutputEdit] {
         let text = styled.string as NSString
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
         var items: [ListItem] = []
-        var widest: [Int: MarkdownRenderer.WideMarker] = [:]
+        var widest: MarkdownRenderer.WideMarker?
+        var widths: [NSAttributedString: CGFloat] = [:]
         for token in tokens where [.list, .taskChecked, .taskUnchecked].contains(token.kind) {
-            guard token.range.length > 0, NSMaxRange(token.range) <= text.length,
-                  editingRange.map({ NSIntersectionRange($0, token.range).length == 0 }) ?? true else { continue }
-            let paragraph = text.lineRange(for: token.range)
+            guard token.range.length > 0, NSMaxRange(token.range) <= text.length else { continue }
+            // A line separator (U+2028) wraps a line inside its paragraph.
+            let paragraph = text.paragraphRange(for: token.range)
             guard paragraph.location == token.range.location else { continue }
             let prefix = text.substring(with: token.range)
             let leading = prefix.prefix { $0 == " " || $0 == "\t" }
@@ -46,22 +56,31 @@ nonisolated struct RenderedListLayout {
             // Markdown tabs advance to the next four-column indentation stop.
             let columns = leading.reduce(0) { $1 == "\t" ? $0 + 4 - $0 % 4 : $0 + 1 }
             let marker = NSRange(location: token.range.location + leading.count, length: markerLength)
-            let width = token.kind == .list ? styled.attributedSubstring(from: marker).size().width : checkboxSize
-            if width > (widest[columns]?.width ?? checkboxSize) {
-                widest[columns] = .init(location: paragraph.location, width: width)
+            var width = checkboxSize
+            if token.kind == .list {
+                let shown = styled.attributedSubstring(from: marker)
+                width = widths[shown] ?? shown.size().width
+                widths[shown] = width
             }
+            if width > (widest?.width ?? checkboxSize) {
+                widest = .init(location: paragraph.location, width: width)
+            }
+            // A raw line keeps its own prefix, but its marker still counts, so
+            // moving the caret onto the widest one leaves the other items in place.
+            guard editingRange.map({ NSIntersectionRange($0, token.range).length == 0 }) ?? true else { continue }
             items.append(ListItem(paragraph: paragraph, leadingLength: leading.count,
                               separatorRange: NSRange(location: token.range.length - trailing.count, length: trailing.count),
-                              columns: columns))
+                              columns: columns, markerWidth: width))
         }
         record(widest)
         attachContinuations(to: &items, tokens: tokens, in: text, editingRange: editingRange)
+        let gutter = max(gutterWidth ?? checkboxSize, widest?.width ?? checkboxSize)
         let gap = markerGap(for: bodyFont, spaceWidth: spaceWidth)
         return items.flatMap { item -> [MarkdownRenderer.OutputEdit] in
-            let markerIndent = CGFloat(item.columns) * spaceWidth
+            let gutterStart = CGFloat(item.columns) * spaceWidth
             let layout = Self(leadingLength: item.leadingLength, separatorRange: item.separatorRange,
-                              markerIndent: markerIndent,
-                              textIndent: markerIndent + max(listWidths[item.columns] ?? checkboxSize, widest[item.columns]?.width ?? checkboxSize) + gap)
+                              markerIndent: gutterStart + (gutter - item.markerWidth) / 2,
+                              textIndent: gutterStart + gutter + gap)
             let continuations = item.continuations.map { line in
                 MarkdownRenderer.OutputEdit.listLayout(
                     Self(leadingLength: line.leadingLength, separatorRange: NSRange(location: 0, length: 0),
@@ -87,7 +106,7 @@ nonisolated struct RenderedListLayout {
         for index in items.indices {
             var location = NSMaxRange(items[index].paragraph)
             while location < text.length {
-                let line = text.lineRange(for: NSRange(location: location, length: 0))
+                let line = text.paragraphRange(for: NSRange(location: location, length: 0))
                 location = NSMaxRange(line)
                 let content = text.substring(with: line)
                 let leading = content.prefix { $0 == " " || $0 == "\t" }
@@ -129,4 +148,3 @@ nonisolated struct RenderedListLayout {
         string.addAttribute(.paragraphStyle, value: style, range: paragraph)
     }
 }
-#endif

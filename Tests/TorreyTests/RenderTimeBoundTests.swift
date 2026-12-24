@@ -77,6 +77,7 @@ final class RenderTimeBoundTests: XCTestCase {
         let line = "[]  task with a link and some more words\n" as NSString
         let styled = NSMutableAttributedString(string: String(repeating: line as String, count: lines), attributes: [.font: body])
         var edits: [MarkdownRenderer.OutputEdit] = []
+        let layout = RenderedListLayout(leadingLength: 0, separatorRange: NSRange(location: 2, length: 2), markerIndent: 0, textIndent: 30)
         for index in 0..<lines {
             let start = index * line.length
             for word in stride(from: 4, to: line.length - 4, by: 8) {
@@ -84,7 +85,7 @@ final class RenderTimeBoundTests: XCTestCase {
             }
             edits.append(.link(URL(string: "https://example.com/\(index)")!, NSRange(location: start + 18, length: 4)))
             edits.append(.checkbox(images[index % 2], NSRange(location: start, length: 2)))
-            edits.append(.headIndent(30, NSRange(location: start, length: line.length)))
+            edits.append(.listLayout(layout, NSRange(location: start, length: line.length)))
             edits.append(.dim(NSRange(location: start + 4, length: line.length - 5)))
         }
         let elapsed = seconds {

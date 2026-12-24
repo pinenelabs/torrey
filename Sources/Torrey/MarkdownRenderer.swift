@@ -173,8 +173,8 @@ nonisolated public final class MarkdownRenderer {
         public let url: URL
     }
 
-    /// A marker wider than a checkbox sets the text column for its entire
-    /// indentation level. Its rendered position lets a window detect removal.
+    /// The widest list marker, when wider than a checkbox, sets the marker gutter
+    /// of the whole document. Its rendered position lets a window detect removal.
     struct WideMarker: Sendable {
         let location: Int
         let width: CGFloat
@@ -182,7 +182,7 @@ nonisolated public final class MarkdownRenderer {
 
     /// Result of rendering Markdown text
     public struct RenderResult {
-        var wideMarkers: [Int: WideMarker] = [:]
+        var wideMarker: WideMarker?
         public let attributedString: NSAttributedString
         public let codeBlockRanges: [NSRange]
         /// The lines each of `codeBlockRanges` paints its background behind,
@@ -473,28 +473,28 @@ nonisolated public final class MarkdownRenderer {
     /// - Returns: Formatted NSAttributedString with same styling as Highlight mode but syntax hidden
     public func render(_ markdown: String, editingBlockRange: NSRange? = nil, blockImages: Bool = false, parsed: MarkdownImageParser.ParsedSource? = nil, imageRendering: (MarkdownImageReference) -> ImageRendering = { _ in .marker }) -> RenderResult {
         render(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages, parsed: parsed,
-               listWidths: [:], imageRendering: imageRendering)
+               listGutterWidth: nil, imageRendering: imageRendering)
     }
 
     func render(_ markdown: String, editingBlockRange: NSRange?, blockImages: Bool,
-                parsed: MarkdownImageParser.ParsedSource?, listWidths: [Int: CGFloat],
+                parsed: MarkdownImageParser.ParsedSource?, listGutterWidth: CGFloat?,
                 imageRendering: (MarkdownImageReference) -> ImageRendering) -> RenderResult {
         #if os(macOS)
         if let appearance {
             var result: RenderResult?
             appearance.performAsCurrentDrawingAppearance {
                 result = renderInCurrentAppearance(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages,
-                                                   parsed: parsed, listWidths: listWidths, imageRendering: imageRendering)
+                                                   parsed: parsed, listGutterWidth: listGutterWidth, imageRendering: imageRendering)
             }
             return result!
         }
         #endif
         return renderInCurrentAppearance(markdown, editingBlockRange: editingBlockRange, blockImages: blockImages,
-                                         parsed: parsed, listWidths: listWidths, imageRendering: imageRendering)
+                                         parsed: parsed, listGutterWidth: listGutterWidth, imageRendering: imageRendering)
     }
 
     private func renderInCurrentAppearance(_ markdown: String, editingBlockRange: NSRange?, blockImages: Bool,
-                                           parsed: MarkdownImageParser.ParsedSource?, listWidths: [Int: CGFloat],
+                                           parsed: MarkdownImageParser.ParsedSource?, listGutterWidth: CGFloat?,
                                            imageRendering: (MarkdownImageReference) -> ImageRendering) -> RenderResult {
         let nsMarkdown = markdown as NSString
 
@@ -801,7 +801,7 @@ nonisolated public final class MarkdownRenderer {
             : []
 
         // Step 8: Build task items, replace checkboxes with vector image attachments,
-        // fix indentation for text wrapping, and dim checked text
+        // dim checked text, and align list markers and wrapped text
         var taskItems: [TaskItem] = []
         let nsCleanedText = result.cleanedText as NSString
 
@@ -809,7 +809,6 @@ nonisolated public final class MarkdownRenderer {
         #if os(macOS)
         let checkboxImageSize = styler.baseFontSize
         #else
-        let monoWidth = ("M" as NSString).size(withAttributes: [.font: bodyFont]).width
         let checkboxImageSize = styler.baseFontSize - 2
         #endif
         // One image per kind for as long as the size and theme color hold: displays
@@ -866,14 +865,9 @@ nonisolated public final class MarkdownRenderer {
                 edits.append(.checkbox(image, checkboxCharRange))
             }
 
-            var lineStart = 0, lineEnd = 0, contentsEnd = 0
-            nsCleanedText.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd,
-                                        for: NSRange(location: adjustedToken.range.location, length: 0))
-            #if !os(macOS)
-            let leadingSpaces = tokenText.prefix(while: { $0 == " " || $0 == "\t" }).count
-            let indent = CGFloat(leadingSpaces) * monoWidth + checkboxWidth + 2 * monoWidth
-            edits.append(.headIndent(indent, NSRange(location: lineStart, length: lineEnd - lineStart)))
-            #endif
+            var contentsEnd = 0
+            nsCleanedText.getLineStart(nil, end: nil, contentsEnd: &contentsEnd,
+                                       for: NSRange(location: adjustedToken.range.location, length: 0))
 
             // Dim checked task text (preserving custom link foreground colors when active)
             if isChecked {
@@ -900,12 +894,10 @@ nonisolated public final class MarkdownRenderer {
             }
         }
 
-        var wideMarkers: [Int: WideMarker] = [:]
-        #if os(macOS)
+        var wideMarker: WideMarker?
         edits.append(contentsOf: RenderedListLayout.edits(tokens: result.adjustedTokens, in: output,
             editingRange: renderedEditingRange, bodyFont: bodyFont, checkboxSize: checkboxWidth,
-            listWidths: listWidths, record: { wideMarkers = $0 }))
-        #endif
+            gutterWidth: listGutterWidth, record: { wideMarker = $0 }))
         var footnoteOccurrences: [String: Int] = [:]
         for marker in footnotes?.markers ?? [] {
             let occurrence = footnoteOccurrences[marker.label, default: 0]
@@ -1040,7 +1032,7 @@ nonisolated public final class MarkdownRenderer {
             frontmatterRuleRanges: frontmatterRuleRanges,
             frontmatterTagRanges: frontmatterTagRanges
         )
-        renderedResult.wideMarkers = wideMarkers
+        renderedResult.wideMarker = wideMarker
         return renderedResult
     }
 
@@ -1062,21 +1054,14 @@ nonisolated public final class MarkdownRenderer {
         /// keeping their attributes in the body font: a length-preserving
         /// replacement, so task item, code block, and blockquote ranges stay valid.
         case checkbox(PlatformImage, NSRange)
-        /// Gives the line the paragraph style at its start with this head indent.
-        case headIndent(CGFloat, NSRange)
-        #if os(macOS)
         /// Aligns list markers and text without changing source-map offsets.
         case listLayout(RenderedListLayout, NSRange)
-        #endif
         /// Dims checked task text.
         case dim(NSRange)
 
         var range: NSRange {
             switch self {
-            case .horizontalRule(let range), .link(_, let range), .styledLink(_, _, _, let range), .checkbox(_, let range), .headIndent(_, let range), .dim(let range): range
-            #if os(macOS)
-            case .listLayout(_, let range): range
-            #endif
+            case .horizontalRule(let range), .link(_, let range), .styledLink(_, _, _, let range), .checkbox(_, let range), .listLayout(_, let range), .dim(let range): range
             }
         }
     }
@@ -1349,23 +1334,13 @@ nonisolated public final class MarkdownRenderer {
             string.replaceCharacters(in: range, with: attachmentStr)
             fixAttributes(in: NSRange(location: range.location, length: attachmentStr.length), of: string)
 
-        case .headIndent(let indent, _):
-            if let existingStyle = string.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle {
-                let updatedStyle = existingStyle.mutableCopy() as! NSMutableParagraphStyle
-                updatedStyle.headIndent = indent
-                string.addAttribute(.paragraphStyle, value: updatedStyle, range: range)
-                fixAttributes(in: range, of: string)
-            }
-
         case .dim:
             string.addAttribute(.foregroundColor, value: PlatformColor.secondaryLabel, range: range)
             fixAttributes(in: range, of: string)
 
-        #if os(macOS)
         case .listLayout(let layout, _):
             layout.apply(to: string, paragraph: range)
             fixAttributes(in: range, of: string)
-        #endif
         }
     }
 

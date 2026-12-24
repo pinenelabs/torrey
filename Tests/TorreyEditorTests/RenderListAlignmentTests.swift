@@ -49,9 +49,10 @@ final class RenderListAlignmentTests: XCTestCase {
                     for word in ["Longer", "Bullet", "Task", "Done"] {
                         XCTAssertEqual(try rect(word, in: view).minX, column, accuracy: 0.5, "\(family) \(fontSize) \(word)")
                     }
-                    let markerColumn = try rect("1.", in: view).minX
-                    XCTAssertEqual(try rect("•", in: view).minX, markerColumn, accuracy: 0.5)
-                    XCTAssertEqual(try rect("\u{FFFC}", in: view).minX, markerColumn, accuracy: 0.5)
+                    let markerAxis = try rect("1.", in: view).midX
+                    for marker in ["12.", "•", "\u{FFFC}"] {
+                        XCTAssertEqual(try rect(marker, in: view).midX, markerAxis, accuracy: 0.5, "\(family) \(fontSize) \(marker)")
+                    }
 
                     let layout = try XCTUnwrap(view.textLayoutManager)
                     let content = try XCTUnwrap(layout.textContentManager)

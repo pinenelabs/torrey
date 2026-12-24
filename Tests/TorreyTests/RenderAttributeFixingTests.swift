@@ -145,7 +145,6 @@ final class RenderAttributeFixingTests: XCTestCase {
         #if os(macOS)
         let checkboxPointSize: CGFloat = 16
         #else
-        let monoWidth = ("M" as NSString).size(withAttributes: [.font: bodyFont]).width
         let checkboxPointSize: CGFloat = 14
         #endif
         let checkboxWidth = MarkdownRenderer.CheckboxImages.makeImage(checked: false, pointSize: checkboxPointSize)
@@ -166,28 +165,18 @@ final class RenderAttributeFixingTests: XCTestCase {
             }
             #endif
             storage.replaceCharacters(in: boxRange, with: replacement)
-            var lineStart = 0, lineEnd = 0, contentsEnd = 0
-            cleaned.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: token.range.location, length: 0))
-            #if !os(macOS)
-            let indent = CGFloat(tokenText.prefix { $0 == " " || $0 == "\t" }.count) * monoWidth + checkboxWidth + 2 * monoWidth
-            if let style = storage.attribute(.paragraphStyle, at: lineStart, effectiveRange: nil) as? NSParagraphStyle {
-                let updated = style.mutableCopy() as! NSMutableParagraphStyle
-                updated.headIndent = indent
-                storage.addAttribute(.paragraphStyle, value: updated, range: NSRange(location: lineStart, length: lineEnd - lineStart))
-            }
-            #endif
+            var contentsEnd = 0
+            cleaned.getLineStart(nil, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: token.range.location, length: 0))
             let textStart = NSMaxRange(token.range)
             if isChecked, contentsEnd > textStart {
                 storage.addAttribute(.foregroundColor, value: PlatformColor.secondaryLabel, range: NSRange(location: textStart, length: contentsEnd - textStart))
             }
         }
-        #if os(macOS)
         // Render mode aligns list markers and text with the shared list layout.
         for case .listLayout(let layout, let range) in RenderedListLayout.edits(
             tokens: result.adjustedTokens, in: storage, editingRange: nil, bodyFont: bodyFont, checkboxSize: checkboxWidth) {
             layout.apply(to: storage, paragraph: range)
         }
-        #endif
         return NSAttributedString(attributedString: storage)
     }
 

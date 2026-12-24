@@ -303,15 +303,14 @@ import XCTest
         XCTAssertTrue(model.assertMatchesFull(self, "overlap fallback"))
     }
 
-    func testRevealingTheWidestListMarkersRecomputesOtherParagraphs() {
+    func testRevealingTheWidestListMarkerLeavesOtherParagraphsInPlace() {
         let source = "1. one\n2. two\n\n- [x] done\n- [ ] todo"
         for raw in [true, false] {
             var model = RenderSpliceModel(source, settings: RenderSettings(showsRawBlock: raw), caret: 21)
             XCTAssertTrue(model.edit(NSRange(location: 21, length: 0), "!"))
             XCTAssertTrue(model.assertMatchesFull(self, "task edit"))
             if raw {
-                XCTAssertEqual(model.moveCaret(to: 0), false)
-                XCTAssertEqual(model.declines[.windowRender], 1)
+                XCTAssertEqual(model.moveCaret(to: 0), true, "the raw line's marker still sets the gutter")
                 XCTAssertTrue(model.assertMatchesFull(self, "numbered list revealed"))
             }
         }

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Center checkboxes, bullets and numbers in one marker gutter in Render, the same width in every list and at every indentation level. Text starts at one column after it. iOS now uses the layout the Mac had, so wrapped lines meet the text above them there too.
+- Start wrapped lines of a list item under its first character in Text, Highlight and raw Render lines with proportional fonts and tabs. The indent was estimated from the width of an “M”.
+
 ## 0.1.4
 
 - Redesign `FormatMenuView` as two rows of icons. Active formats are tinted, table commands appear only in a table, and the menu stays open while formats are applied. On Mac, typing calls `dismiss` and goes to the document. Remove the second quote button.

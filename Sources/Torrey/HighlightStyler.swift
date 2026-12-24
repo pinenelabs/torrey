@@ -317,6 +317,7 @@ nonisolated public final class HighlightStyler {
         let paragraphs = baseParagraphStyle.flatMap { base in
             defersFixing(on: textStorage) ? NSMutableAttributedString(string: textStorage.string, attributes: [.paragraphStyle: base]) : nil
         }
+        var pass = makePass(for: textStorage)
         textStorage.beginEditing()
         for token in tokens {
             guard token.range.location != NSNotFound,
@@ -324,7 +325,7 @@ nonisolated public final class HighlightStyler {
 
             switch token.kind {
             case .list, .taskUnchecked, .taskChecked:
-                let indent = CGFloat(token.range.length) * monoCharWidth
+                let indent = pass.prefixWidth(of: token.range, font: pass.font(ofSize: baseFontSize))
                 let style = indentedParagraphStyle(headIndent: indent)
                 textStorage.addAttribute(.paragraphStyle, value: style, range: token.range)
                 paragraphs?.addAttribute(.paragraphStyle, value: style, range: token.range)
@@ -550,6 +551,12 @@ nonisolated public final class HighlightStyler {
         let family: FontFamily
         let monospaceFamily: FontFamily
         private var fonts: [FontRequest: PlatformFont] = [:]
+        private var prefixWidths: [PrefixRequest: CGFloat] = [:]
+
+        private struct PrefixRequest: Hashable {
+            let prefix: String
+            let font: PlatformFont
+        }
 
         private struct FontRequest: Hashable {
             let size: CGFloat
@@ -568,6 +575,19 @@ nonisolated public final class HighlightStyler {
             } else {
                 self.monospaceFamily = family.isMonospaced ? family : .sfMono
             }
+        }
+
+        /// Where the text after a list marker starts, so wrapped lines can start there
+        /// too. `font` is the one the marker shows in. Characters of a monospaced
+        /// family share one width; a proportional marker or a tab has to be measured.
+        mutating func prefixWidth(of range: NSRange, font: PlatformFont) -> CGFloat {
+            let prefix = text.substring(with: range)
+            if family.isMonospaced, !prefix.contains("\t") { return CGFloat(range.length) * charWidth }
+            let request = PrefixRequest(prefix: prefix, font: font)
+            if let width = prefixWidths[request] { return width }
+            let width = (prefix as NSString).size(withAttributes: [.font: font]).width
+            prefixWidths[request] = width
+            return width
         }
 
         /// `monoFont(ofSize:weight:family:)` in the pass's family.
@@ -724,6 +744,9 @@ nonisolated public final class HighlightStyler {
         // preserves and shifts paragraph styles correctly through text edits,
         // so they remain accurate without reapplication on the debounced path.
         if !skipGeometryAttributes {
+            func listPrefixWidth() -> CGFloat {
+                pass.prefixWidth(of: token.range, font: attributes[.font] as? PlatformFont ?? pass.font(ofSize: baseFontSize))
+            }
             if varyFontSizes {
                 // Render mode: indentation for wrapped text
                 switch token.kind {
@@ -740,21 +763,16 @@ nonisolated public final class HighlightStyler {
                         headIndent: barIndent,
                         firstLineIndent: barIndent
                     )
-                case .list:
-                    let indent = CGFloat(token.range.length) * pass.charWidth
-                    attributes[.paragraphStyle] = indentedParagraphStyle(headIndent: indent)
-                case .taskUnchecked, .taskChecked:
-                    // Initial indent; MarkdownRenderer recalculates after attachment replacement
-                    let indent = CGFloat(token.range.length) * pass.charWidth
-                    attributes[.paragraphStyle] = indentedParagraphStyle(headIndent: indent)
+                case .list, .taskUnchecked, .taskChecked:
+                    // Raw lines keep this indent; `RenderedListLayout` replaces the others'.
+                    attributes[.paragraphStyle] = indentedParagraphStyle(headIndent: listPrefixWidth())
                 default: break
                 }
             } else {
                 // Highlight mode: indent past list/blockquote markers
                 switch token.kind {
                 case .list, .taskUnchecked, .taskChecked:
-                    let indent = CGFloat(token.range.length) * pass.charWidth
-                    attributes[.paragraphStyle] = indentedParagraphStyle(headIndent: indent)
+                    attributes[.paragraphStyle] = indentedParagraphStyle(headIndent: listPrefixWidth())
 
                 case .blockquote:
                     // This branch runs whenever `varyFontSizes` is false — that's
